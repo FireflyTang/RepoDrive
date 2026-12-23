@@ -6,6 +6,10 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
 
+function hasPendingChanges(status) {
+  return status.split('\0').filter(Boolean).some(entry => !(entry.startsWith('?? ') && entry.slice(3).split('/').pop() === '.DS_Store'));
+}
+
 // A checkout is owned by the application. All calls that modify it are serialized.
 class LocalRepository {
   constructor(directory, { remote, branch, token = '', readOnly = false, proxy = '' }) {
@@ -56,8 +60,8 @@ class LocalRepository {
   async sync() { return this.serial(() => this.syncUnlocked()); }
   async syncUnlocked() {
       await this.initialize();
-      const status = await this.git(['status', '--porcelain', '--untracked-files=all']);
-      if (status.trim()) throw new Error('本地有未同步的修改，请先处理后再刷新。');
+      const status = await this.git(['status', '--porcelain', '-z', '--untracked-files=all']);
+      if (hasPendingChanges(status)) throw new Error('本地有未同步的修改，请先处理后再刷新。');
       try { await this.git(['fetch', '--no-tags', 'origin', `refs/heads/${this.branch}`], { network: true }); }
       catch (error) {
         const refs = (await this.git(['ls-remote', '--heads', 'origin'], { network: true })).trim();
@@ -73,6 +77,8 @@ class LocalRepository {
       try { prior = (await fs.readFile(path.join(this.directory, '.git', 'repodrive-synced'), 'utf8')).trim(); } catch {}
       if (head && prior && head !== prior) throw new Error('本地有未推送的提交，请先重试推送。');
       if (head && !prior) throw new Error('无法确认本地提交状态，已停止同步。');
+      const fetched = (await this.git(['rev-parse', 'FETCH_HEAD'])).trim();
+      if (head && head === fetched) return head;
       await this.git(['checkout', '-B', 'repodrive-local', 'FETCH_HEAD']);
       await this.git(['reset', '--hard', 'FETCH_HEAD']);
       const current = (await this.git(['rev-parse', 'HEAD'])).trim();

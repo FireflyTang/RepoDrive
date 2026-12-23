@@ -27,7 +27,7 @@ test('Windows application source contains no upload implementation', () => {
 test('Windows IPC surface is read-only', () => {
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
   const channels = [...main.matchAll(/ipcMain\.handle\('([^']+)'/g)].map((match) => match[1]).sort();
-  assert.deepEqual(channels, ['clipboard:copy', 'clipboard:list', 'repo:connect', 'repo:copyText', 'repo:download', 'repo:list', 'repo:sync', 'settings:get', 'settings:save']);
+  assert.deepEqual(channels, ['clipboard:copy', 'clipboard:list', 'clipboard:preview', 'clipboard:showImage', 'repo:connect', 'repo:copyText', 'repo:download', 'repo:list', 'repo:sync', 'settings:get', 'settings:save']);
 });
 
 test('Windows network requests enforce the maintenance allowlist', () => {

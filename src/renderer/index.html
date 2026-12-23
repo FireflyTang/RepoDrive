@@ -12,28 +12,34 @@
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark">R</span><div><strong>RepoDrive</strong><small>GitHub 文件盘</small></div></div>
       <nav>
-        <button class="nav-item active" id="filesNav"><span>▦</span>文件</button>
+        <button class="nav-item active" id="clipboardNav"><span>▧</span>剪贴板</button>
+        <button class="nav-item" id="filesNav"><span>▦</span>文件</button>
         <button class="nav-item" id="settingsNav"><span>⚙</span>连接设置</button>
       </nav>
       <div class="connection-card">
         <span class="status-dot" id="statusDot"></span>
-        <div><small>当前代码仓</small><strong id="repoLabel">尚未连接</strong></div>
+        <div><div class="repo-heading"><small>当前代码仓</small><span id="syncStatus" class="sync-status" role="status">等待连接</span></div><strong id="repoLabel">尚未连接</strong></div>
       </div>
       <div class="platform-note" id="platformNote"></div>
     </aside>
 
     <main>
-      <section id="filesView" class="view">
+      <div class="global-status"><button class="button secondary hidden" id="retryPushButton" title="网络中断后，重新推送已保存在本地的提交">重试推送</button>        <div id="uploadStatus" class="upload-status hidden" role="status" aria-live="polite"></div>
+        <div class="transfer hidden" id="transferBanner" role="status" aria-live="polite"><span class="spinner"></span><div><strong id="transferTitle">正在传输</strong><small id="transferDetail"></small><div class="progress-track" id="progressTrack" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100"><span id="progressBar"></span></div></div></div>
+        <button type="button" id="stopUploadButton" class="button danger hidden">停止上传</button>
+      </div>
+      <section id="clipboardView" class="view">
+        <header class="topbar"><div><h1>剪贴板</h1></div><div class="actions"><button class="button secondary" id="clipboardRefreshButton">↻ 刷新</button><button class="button primary upload-action" id="clipboardPasteButton">＋ 粘贴内容</button></div></header>
+        <div class="clipboard-panel"><div class="section-heading"><h2>最近内容</h2><div id="clipboardToggle"></div></div><div id="clipboardList"><div class="clip-empty"><strong>连接代码仓，开始使用</strong><p>连接后即可在这里查看剪贴板内容。</p><button class="button" id="clipboardSetupButton">连接设置</button></div></div></div>
+      </section>
+      <section id="filesView" class="view hidden">
         <header class="topbar">
           <div><h1>目录树</h1><div class="breadcrumbs" id="breadcrumbs"></div></div>
-          <div class="actions"><button class="button secondary" id="refreshButton" title="同步远端">↻ 刷新</button><button class="button secondary" id="retryPushButton">重试推送</button><button class="button secondary upload-action" id="pasteButton">粘贴剪贴板</button><button class="button secondary upload-action" id="uploadFolderButton">▰ 上传目录</button><button class="button primary upload-action" id="uploadButton">＋ 上传文件</button></div>
+          <div class="actions"><button class="button secondary" id="refreshButton" title="同步远端">↻ 刷新</button><button class="button secondary upload-action" id="pasteButton">粘贴剪贴板</button><button class="button secondary upload-action" id="uploadFolderButton">▰ 上传目录</button><button class="button primary upload-action" id="uploadButton">＋ 上传文件</button></div>
         </header>
         <div class="notice readonly" id="readonlyNotice">Windows 无上传模式 · 可浏览、下载和删除，上传功能已永久禁用</div>
         <div class="batch-toolbar hidden" id="batchToolbar"><span id="selectionCount">已选择 0 项</span><button class="button secondary" id="clearSelectionButton">取消选择</button><button class="button danger" id="batchDeleteButton">批量删除</button></div>
-        <div id="uploadStatus" class="upload-status hidden" role="status" aria-live="polite"></div>
-        <div class="transfer hidden" id="transferBanner" role="status" aria-live="polite"><span class="spinner"></span><div><strong id="transferTitle">正在传输</strong><small id="transferDetail"></small><div class="progress-track" id="progressTrack" role="progressbar" aria-label="上传进度" aria-valuemin="0" aria-valuemax="100"><span id="progressBar"></span></div></div></div>
-        <button type="button" id="stopUploadButton" class="button danger hidden">停止上传</button>
-        <div id="syncStatus" role="status"></div><div class="clipboard-panel"><h2>剪贴板</h2><div id="clipboardList"></div></div><div class="content-card" id="dropZone">
+        <div class="content-card" id="dropZone">
           <div class="drop-overlay" id="dropOverlay"><div><strong id="dropTitle">上传到根目录</strong><span>松开即可上传文件或文件夹</span></div></div>
           <p class="sort-note">最近上传 / 更新优先 · 按最后提交时间</p><div class="table-head"><span>选择 / 名称</span><span>大小</span><span>操作</span></div>
           <div id="fileList" class="file-list"></div>

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, clipboard, nativeImage, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const settings = require('./settings-store');
@@ -218,7 +218,7 @@ async function uploadClipboard(current, signal) {
   assertUploadAllowed();
   if (!resolvedConfig().token) throw new Error('上传需要 GitHub 写权限。请先运行 gh auth login，或在连接设置中填写 Token。');
   const image = clipboard.readImage();
-  if (!image.isEmpty()) { const name = clipboardFileName('png'); await localRepo().commitChanges([{ path: scopedPath(current, name), bytes: image.toPNG() }], 'Upload clipboard image via RepoDrive', { signal, onProgress: uploadProgress }); return { kind:'图片', name }; }
+  if (!image.isEmpty()) { const id = crypto.randomUUID(); const entry = { id, kind:'image', createdAt:new Date().toISOString() }; await localRepo().commitChanges([{path:`.repodrive/clipboard/clip-${id}.png`,bytes:image.toPNG()},{path:`.repodrive/clipboard/clip-${id}.json`,bytes:Buffer.from(JSON.stringify(entry))}], 'Add clipboard image via RepoDrive', { signal, onProgress: uploadProgress }); return { kind:'图片', name:'剪贴板图片' }; }
   const value = clipboard.readText();
   if (Buffer.byteLength(value, 'utf8') > 512 * 1024) throw new Error('剪贴板文字不能超过 512 KB。');
   if (!value) throw new Error('剪贴板中没有文字。');
@@ -234,7 +234,7 @@ async function listClipboard() {
   const items = [];
   for (const name of names) {
     if (!/^clip-[0-9a-f-]{36}\.json$/i.test(name)) continue;
-    try { const bytes = await localRepo().readFile(`.repodrive/clipboard/${name}`); if (bytes.length > 1024 * 1024) continue; const item = JSON.parse(bytes.toString('utf8')); if (name === `clip-${item.id}.json` && typeof item.text === 'string' && Number.isFinite(Date.parse(item.createdAt))) items.push(item); } catch { /* skip invalid entries */ }
+    try { const bytes = await localRepo().readFile(`.repodrive/clipboard/${name}`); if (bytes.length > 1024 * 1024) continue; const item = JSON.parse(bytes.toString('utf8')); if (name === `clip-${item.id}.json` && (typeof item.text === 'string' || item.kind === 'image') && Number.isFinite(Date.parse(item.createdAt))) items.push(item); } catch { /* skip invalid entries */ }
   }
   return items.sort((a,b) => Date.parse(b.createdAt)-Date.parse(a.createdAt));
 }
@@ -292,8 +292,10 @@ function registerIpc() {
     return result;
   });
   ipcMain.handle('clipboard:list', () => listClipboard());
-  ipcMain.handle('clipboard:copy', async (_event, id) => { const item = (await listClipboard()).find(x => x.id === id); if (!item) throw new Error('找不到这条文字。'); clipboard.writeText(item.text); });
-  ipcMain.handle('clipboard:delete', async (_event, id) => { if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('内容编号无效。'); const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['取消','删除'], defaultId: 0, cancelId: 0, message: '删除这条剪贴板文字？' }); if (confirmation.response !== 1) return { canceled: true }; await localRepo().commitChanges([{path: `.repodrive/clipboard/clip-${id}.json`, delete:true}], 'Delete clipboard text via RepoDrive'); return {canceled:false}; });
+  ipcMain.handle('clipboard:preview', async (_event, id, full = false) => { const item = (await listClipboard()).find(x => x.id === id && x.kind === 'image'); if (!item) throw new Error('找不到图片。'); const image = nativeImage.createFromBuffer(await localRepo().readFile(`.repodrive/clipboard/clip-${id}.png`)); if (image.isEmpty()) throw new Error('图片无法读取。'); const size = image.getSize(); return (full ? image : image.resize({ width: Math.min(480, size.width) })).toDataURL(); });
+  ipcMain.handle('clipboard:showImage', async (_event, id) => { const item = (await listClipboard()).find(x => x.id === id && x.kind === 'image'); if (!item) throw new Error('找不到图片。'); const relative = `.repodrive/clipboard/clip-${id}.png`; await localRepo().readFile(relative); shell.showItemInFolder(path.join(localRepo().directory, ...relative.split('/'))); });
+  ipcMain.handle('clipboard:copy', async (_event, id) => { const item = (await listClipboard()).find(x => x.id === id); if (!item) throw new Error('找不到这条文字。'); if (item.kind === 'image') { const image = nativeImage.createFromBuffer(await localRepo().readFile(`.repodrive/clipboard/clip-${id}.png`)); if (image.isEmpty()) throw new Error('图片无法读取。'); clipboard.writeImage(image); } else clipboard.writeText(item.text); });
+  ipcMain.handle('clipboard:delete', async (_event, id) => { if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('内容编号无效。'); const item = (await listClipboard()).find(x => x.id === id); if (!item) throw new Error('找不到这条内容。'); const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['取消','删除'], defaultId: 0, cancelId: 0, message: '删除这条剪贴板内容？' }); if (confirmation.response !== 1) return { canceled: true }; await localRepo().commitChanges([{path: `.repodrive/clipboard/clip-${id}.json`, delete:true}, ...(item.kind === 'image' ? [{path:`.repodrive/clipboard/clip-${id}.png`, delete:true}] : [])], 'Delete clipboard item via RepoDrive'); return {canceled:false}; });
   ipcMain.handle('repo:sync', () => localRepo().sync());
   ipcMain.handle('repo:retryPush', () => localRepo().retryPush());
   ipcMain.handle('repo:list', (_event, current) => github.listRecent(scopedPath(current)));
@@ -406,7 +408,7 @@ function registerIpc() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1180, height: 760, minWidth: 900, minHeight: 600,
+    width: 1320, height: 860, minWidth: 900, minHeight: 600,
     // Keep the native title bar so window dragging works without HTML drag regions.
     titleBarStyle: 'default',
     backgroundColor: '#f5f7fb',

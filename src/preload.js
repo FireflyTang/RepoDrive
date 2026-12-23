@@ -11,6 +11,8 @@ const api = {
   saveSettings: (value) => ipcRenderer.invoke('settings:save', value),
   connect: () => ipcRenderer.invoke('repo:connect'),
   listClipboard: () => ipcRenderer.invoke('clipboard:list'),
+  previewClipboard: (id, full = false) => ipcRenderer.invoke('clipboard:preview', id, full),
+  showClipboardImage: (id) => ipcRenderer.invoke('clipboard:showImage', id),
   copyClipboard: (id) => ipcRenderer.invoke('clipboard:copy', id),
   deleteClipboard: (id) => ipcRenderer.invoke('clipboard:delete', id),
   sync: () => ipcRenderer.invoke('repo:sync'),

@@ -1,15 +1,45 @@
+function openClipboardText(value) {
+  const dialog = document.createElement('dialog'); dialog.className = 'clip-text-dialog';
+  const header = document.createElement('div'); header.className = 'clip-dialog-header';
+  const title = document.createElement('h2'); title.textContent = '剪贴板文字';
+  const close = document.createElement('button'); close.textContent = '关闭'; close.onclick = () => dialog.close(); header.append(title, close);
+  const text = document.createElement('pre'); text.textContent = value;
+  dialog.append(header, text); dialog.addEventListener('close', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
+}
+async function openClipboardImage(id) {
+  try {
+    const src = await window.repoDrive.previewClipboard(id, true);
+    const dialog = document.createElement('dialog'); dialog.className = 'clip-preview-dialog';
+    const close = document.createElement('button'); close.textContent = '关闭'; close.onclick = () => dialog.close();
+    const image = document.createElement('img'); image.src = src; image.alt = '剪贴板图片原图';
+    dialog.append(close, image); dialog.addEventListener('close', () => dialog.remove()); document.body.append(dialog); dialog.showModal();
+  } catch(error) { toast(message(error), true); }
+}
+let clipboardShowAll = false;
+let clipboardRenderVersion = 0;
 async function renderClipboard() {
-  const list = $('clipboardList'); const items = await window.repoDrive.listClipboard(); list.replaceChildren();
-  if (!items.length) { list.textContent = '还没有剪贴板文字'; return; }
-  for (const item of items) {
-    const row = document.createElement('div'); row.className = 'clip-entry';
-    const body = document.createElement('pre'); body.textContent = item.text;
-    const date = document.createElement('small'); date.textContent = new Date(item.createdAt).toLocaleString();
+  const version = ++clipboardRenderVersion;
+  const list = $('clipboardList'); const items = await window.repoDrive.listClipboard();
+  if (version !== clipboardRenderVersion) return;
+  list.replaceChildren(); $('clipboardToggle').replaceChildren();
+  if (!items.length) { const empty = document.createElement('div'); empty.className = 'clip-empty'; empty.textContent = '还没有剪贴板内容'; list.append(empty); return; }
+  for (const item of (clipboardShowAll ? items : items.slice(0, 3))) {
+    const row = document.createElement('article'); row.className = 'clip-entry';
+    const body = document.createElement('div'); body.className = 'clip-body';
+    if (item.kind === 'image') {
+      const image = document.createElement('img'); image.alt = '点击查看剪贴板图片'; image.className = 'clip-image'; const open = document.createElement('button'); open.className = 'clip-image-button'; open.title = '查看大图'; open.append(image); body.append(open); open.onclick = () => openClipboardImage(item.id);
+      window.repoDrive.previewClipboard(item.id).then(src => { if (row.isConnected) image.src = src; }).catch(() => { image.replaceWith(document.createTextNode('图片无法预览')); });
+    } else { const text = document.createElement('pre'); text.textContent = item.text; body.append(text); }
+    const date = document.createElement('small'); date.className = 'clip-date'; date.textContent = new Date(item.createdAt).toLocaleString();
+    const header = document.createElement('div'); header.className = 'clip-header'; header.append(date);
+    const actions = document.createElement('div'); actions.className = 'clip-actions';
     const copy = document.createElement('button'); copy.textContent = '复制'; copy.onclick = async () => { try { await window.repoDrive.copyClipboard(item.id); toast('已复制'); } catch(error) { toast(message(error), true); } };
-    row.append(body, date, copy);
-
-    list.append(row);
+    row.append(header, body); actions.append(copy);
+    if (item.kind !== 'image') { const read = document.createElement('button'); read.textContent = '查看全文'; read.onclick = () => openClipboardText(item.text); actions.append(read); }
+    if (item.kind === 'image') { const reveal = document.createElement('button'); reveal.textContent = '显示文件'; reveal.title = '在资源管理器中显示'; reveal.onclick = async () => { try { await window.repoDrive.showClipboardImage(item.id); } catch(error) { toast(message(error), true); } }; actions.append(reveal); }
+    row.append(actions); list.append(row);
   }
+  if (items.length > 3) { const toggle = document.createElement('button'); toggle.className = 'clip-toggle'; toggle.textContent = clipboardShowAll ? '收起' : `查看全部（${items.length}）`; toggle.onclick = () => { clipboardShowAll = !clipboardShowAll; renderClipboard().catch(error => toast(message(error), true)); }; $('clipboardToggle').append(toggle); }
 }
 'use strict';
 
@@ -29,8 +59,8 @@ function icon(kind) {
   return svg;
 }
 
-function connected(value, name) { state.connected = value; $('dot').classList.toggle('online', value); $('repoLabel').textContent = name || state.settings?.repository || '尚未连接'; $('refresh').disabled = !value; }
-function view(name) { $('filesView').classList.toggle('hidden', name !== 'files'); $('settingsView').classList.toggle('hidden', name !== 'settings'); $('filesNav').classList.toggle('active', name === 'files'); $('settingsNav').classList.toggle('active', name === 'settings'); }
+function connected(value, name) { state.connected = value; $('dot').classList.toggle('online', value); $('repoLabel').textContent = name || state.settings?.repository || '尚未连接'; $('refresh').disabled = !value; $('clipboardRefresh').disabled = !value; }
+function view(name) { $('clipboardView').classList.toggle('hidden', name !== 'clipboard'); $('clipboardNav').classList.toggle('active', name === 'clipboard'); $('filesView').classList.toggle('hidden', name !== 'files'); $('settingsView').classList.toggle('hidden', name !== 'settings'); $('filesNav').classList.toggle('active', name === 'files'); $('settingsNav').classList.toggle('active', name === 'settings'); }
 
 async function loadDirectory(remotePath) {
   state.loading.add(remotePath); renderTree();
@@ -95,7 +125,7 @@ async function init() {
   if (saved.repository) { try { await renderClipboard(); await loadDirectory(''); connected(true); renderTree(); $('syncStatus').textContent = '正在同步…'; } catch {} try { const repo = await window.repoDrive.connect(); connected(true, repo.fullName); await refreshTree(true); } catch (error) { $('syncStatus').textContent = '同步失败'; toast(message(error), true); if (!state.tree.has('')) view('settings'); } }
 }
 
-$('filesNav').onclick = () => view('files'); $('settingsNav').onclick = () => view('settings'); $('setup').onclick = () => view('settings'); $('refresh').onclick = () => refreshTree();
+$('clipboardSetupButton').onclick = () => view('settings'); $('clipboardNav').onclick = () => view('clipboard'); $('clipboardRefresh').onclick = () => refreshTree(); $('filesNav').onclick = () => view('files'); $('settingsNav').onclick = () => view('settings'); $('setup').onclick = () => view('settings'); $('refresh').onclick = () => refreshTree();
 window.repoDrive.onProgress((value) => { $('progress').classList.remove('hidden'); $('progressLabel').textContent = '正在下载'; $('progressPath').textContent = value.current || ''; });
 $('form').onsubmit = async (event) => { event.preventDefault(); $('status').textContent = '正在测试…'; try { const result = await window.repoDrive.saveSettings({ repository: $('repository').value, branch: $('branch').value, rootPath: $('rootPath').value, proxy: $('proxy').value, token: $('token').value, clearToken: $('clearToken').checked }); state.settings = result.settings; state.expanded.clear(); connected(true, result.repo.fullName); $('status').textContent = '连接成功'; view('files'); await refreshTree(); } catch (error) { $('status').textContent = '连接失败'; toast(message(error), true); } };
 

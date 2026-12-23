@@ -44,7 +44,14 @@ app.whenReady().then(()=>{session.defaultSession.webRequest.onBeforeRequest({url
   try {
     const page = await app.firstWindow();
     const errors = []; page.on('pageerror', (e) => errors.push(e.message));
-    await page.waitForFunction(() => document.querySelector('#statusDot').classList.contains('online'));
+    await page.waitForFunction(() => document.querySelector('#statusDot')?.classList.contains('online'));
+    await app.evaluate(() => global.win.setSize(900, 600));
+    await page.waitForFunction(() => window.innerWidth <= 900);
+    assert.equal(await page.locator('#clipboardView').isVisible(), true);
+    assert.equal(await page.evaluate(() => { const main = document.querySelector('main'); return main.scrollWidth <= main.clientWidth + 1; }), true, 'clipboard layout must not overflow horizontally');
+    await page.locator('#filesNav').click();
+    assert.equal(await page.evaluate(() => { const main = document.querySelector('main'); return main.scrollWidth <= main.clientWidth + 1; }), true, 'file toolbar must wrap inside the window');
+    await app.evaluate(() => global.win.setSize(1280, 900));
     await page.evaluate(() => { const input = document.createElement('input'); input.type = 'file'; input.id = 'testFile'; document.body.append(input); });
     await page.locator('#testFile').setInputFiles(fixture);
     const drop = (selector = '#dropZone', empty = false) => page.evaluate(({selector,empty}) => {
@@ -154,4 +161,25 @@ app.whenReady().then(()=>{session.defaultSession.webRequest.onBeforeRequest({url
     await page.screenshot({path:path.join(work,'drop-feedback.png')});
     assert.deepEqual(errors, []);
   } finally { await app.close(); }
+});
+
+test('Windows read-only layout keeps icons bounded and shows three clipboard cards', { skip: !work }, async () => {
+  const { _electron } = require(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core');
+  const root = path.resolve(__dirname, '..'); await fs.mkdir(work, {recursive:true});
+  const preload = path.join(work, 'windows-preload.cjs'); const entry = path.join(work, 'windows-entry.cjs');
+  await fs.writeFile(preload, `const {contextBridge}=require('electron');
+contextBridge.exposeInMainWorld('repoDrive',{getSettings:()=>Promise.resolve({repository:'offline/files',branch:'main'}),connect:()=>Promise.resolve({fullName:'offline/files'}),sync:()=>Promise.resolve(),list:()=>Promise.resolve([{name:'A long filename that should remain readable.txt',path:'A long filename that should remain readable.txt',type:'file',size:7}]),listClipboard:()=>Promise.resolve(Array.from({length:4},(_,i)=>({id:String(i),text:'Example '+i,createdAt:'2026-01-01T00:00:00Z'}))),copyClipboard:()=>Promise.resolve(),onProgress:()=>{}});`);
+  await fs.writeFile(entry, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(path.join(work,'windows-profile'))});app.whenReady().then(()=>{global.win=new BrowserWindow({width:900,height:600,webPreferences:{preload:${JSON.stringify(preload)},contextIsolation:true}});win.loadFile(${JSON.stringify(path.join(root,'platform/windows/renderer/index.html'))});});`);
+  const app = await _electron.launch({executablePath:process.env.ELECTRON_PATH || require('electron'),args:[entry]});
+  try {
+    const page=await app.firstWindow(); await page.waitForSelector('.clip-entry');
+    assert.equal(await page.locator('.clip-entry').count(),3);
+    assert.equal(await page.evaluate(() => document.querySelector('.clip-toggle').closest('.section-heading') !== null), true);
+    assert.equal(await page.evaluate(() => document.querySelector('#syncStatus').closest('.repo-heading') !== null), true);
+    await page.locator('.clip-toggle').click(); await page.waitForFunction(()=>document.querySelectorAll('.clip-entry').length===4);
+    await page.locator('#filesNav').click(); await page.waitForSelector('.tree-kind');
+    const size=await page.locator('.tree-kind').boundingBox(); assert.ok(size.width<=30 && size.height<=30,'file icon must not fill the page');
+    assert.equal(await page.evaluate(()=>{const main=document.querySelector('main');return main.scrollWidth<=main.clientWidth+1;}),true);
+    assert.equal(await page.getByRole('button',{name:'删除'}).count(),0);
+  } finally {await app.close();}
 });

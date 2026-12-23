@@ -6,6 +6,10 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const exec = promisify(execFile);
 
+function hasPendingChanges(status) {
+  return status.split('\0').filter(Boolean).some(entry => !(entry.startsWith('?? ') && entry.slice(3).split('/').pop() === '.DS_Store'));
+}
+
 // A checkout is owned by the application. All calls that modify it are serialized.
 class LocalRepository {
   constructor(directory, { remote, branch, token = '', readOnly = false, proxy = '' }) {
@@ -58,8 +62,8 @@ class LocalRepository {
   async syncUnlocked(signal) {
       signal?.throwIfAborted();
       await this.initialize();
-      const status = await this.git(['status', '--porcelain', '--untracked-files=all']);
-      if (status.trim()) throw new Error('本地有未同步的修改，请先处理后再刷新。');
+      const status = await this.git(['status', '--porcelain', '-z', '--untracked-files=all']);
+      if (hasPendingChanges(status)) throw new Error('本地有未同步的修改，请先处理后再刷新。');
       try { await this.git(['fetch', '--no-tags', 'origin', `refs/heads/${this.branch}`], { network: true, signal }); }
       catch (error) {
         const refs = (await this.git(['ls-remote', '--heads', 'origin'], { network: true, signal })).trim();
@@ -75,6 +79,8 @@ class LocalRepository {
       try { prior = (await fs.readFile(path.join(this.directory, '.git', 'repodrive-synced'), 'utf8')).trim(); } catch {}
       if (head && prior && head !== prior) throw new Error('本地有未推送的提交，请先重试推送。');
       if (head && !prior) throw new Error('无法确认本地提交状态，已停止同步。');
+      const fetched = (await this.git(['rev-parse', 'FETCH_HEAD'])).trim();
+      if (head && head === fetched) return head;
       await this.git(['checkout', '-B', 'repodrive-local', 'FETCH_HEAD']);
       await this.git(['reset', '--hard', 'FETCH_HEAD']);
       const current = (await this.git(['rev-parse', 'HEAD'])).trim();
@@ -164,8 +170,8 @@ class LocalRepository {
     await fs.writeFile(path.join(this.directory, '.git', 'repodrive-synced'), head);
   }
   async retryPush() { if (this.readOnly) throw new Error('只查看模式不允许推送。'); return this.serial(async () => {
-    const status = (await this.git(['status', '--porcelain'])).trim();
-    if (status) throw new Error('本地存在尚未提交的修改，不能自动重试推送。');
+    const status = await this.git(['status', '--porcelain', '-z', '--untracked-files=all']);
+    if (hasPendingChanges(status)) throw new Error('本地存在尚未提交的修改，不能自动重试推送。');
     const head = (await this.git(['rev-parse', 'HEAD'])).trim();
     const prior = (await fs.readFile(path.join(this.directory, '.git', 'repodrive-synced'), 'utf8')).trim();
     if (head === prior) throw new Error('没有等待推送的提交。');

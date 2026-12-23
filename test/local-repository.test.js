@@ -66,3 +66,21 @@ test('history reset preserves the current tree and produces a root commit', asyn
  assert.equal(execFileSync('git',['--git-dir',remote,'show','main:a'],{encoding:'utf8'}),'latest');
  assert.equal(execFileSync('git',['--git-dir',remote,'rev-list','--count','main'],{encoding:'utf8'}).trim(),'1');await repo.sync();
 });
+
+test('unchanged remote does not checkout or reset the working copy again', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-noop-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');await fs.writeFile(path.join(source,'file'),'data');git(source,'add','.');git(source,'commit','-m','initial');
+ for (const Repository of [LocalRepository,require('../platform/windows/local-repository').LocalRepository]) {
+  const repo=new Repository(path.join(tmp,Repository===LocalRepository?'write':'read'),{remote:source,branch:'main'});await repo.sync();
+  const calls=[];const original=repo.git.bind(repo);repo.git=async (args,options)=>{calls.push(args);return original(args,options);};await repo.sync();
+  assert.equal(calls.some(args=>args[0]==='checkout'||args[0]==='reset'),false);
+ }
+});
+
+test('Finder metadata does not block sync but other untracked files do', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-finder-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');await fs.writeFile(path.join(source,'file'),'data');git(source,'add','.');git(source,'commit','-m','initial');
+ for(const Repository of [LocalRepository,require('../platform/windows/local-repository').LocalRepository]){
+  const repo=new Repository(path.join(tmp,Repository===LocalRepository?'write':'read'),{remote:source,branch:'main'});await repo.sync();await fs.mkdir(path.join(repo.directory,'folder'));await fs.writeFile(path.join(repo.directory,'folder','.DS_Store'),'metadata');await repo.sync();await fs.writeFile(path.join(repo.directory,'folder','other'),'data');await assert.rejects(repo.sync(),/未同步/);
+ }
+});
