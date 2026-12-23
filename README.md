@@ -9,7 +9,7 @@
 ## 能力与安全边界
 
 - macOS：桌面客户端支持浏览、下载、上传、重命名和删除文件及完整目录；目录保持原层级，不压缩，并支持拖放到根目录上传。
-- Linux：CLI 和 Skill 支持浏览、下载、上传与重命名；桌面安装包暂未提供。
+- Linux：保留现有桌面端、CLI 和 Skill；本次发布主要验证 macOS 和 Windows。
 - Windows：独立的只查看构建，可浏览和下载文件、查看和复制剪贴板文字；不提供远端写入功能。需要安装 Git for Windows，并确保 git 可在 PATH 中找到。
 - macOS、Windows 和 Linux CLI：都可指定 HTTP/HTTPS 代理。
 - Token 使用 Electron `safeStorage` 加密后保存在当前用户的应用数据目录，不会写进代码仓。
@@ -68,7 +68,7 @@ macOS 发布流程会在生成 DMG/ZIP 前封装并校验应用签名，随后�
 DMG 做严格验签。公开构建没有 Apple Developer ID；首次打开时如 macOS 提示
 无法验证开发者，请在 Finder 中右键 RepoDrive，选择“打开”。
 
-Windows 安装包应当在 Windows 上构建。仓库附带 GitHub Actions 工作流；推送 `v*` tag 或手动运行后，会分别在 macOS 与 Windows 官方 runner 上生成安装包。也可运行 `npm run audit:win` 审计成品中的文件白名单、只查看功能边界和禁止远端写入的请求策略。
+Windows 安装包应当在 Windows 上构建。仓库附带 GitHub Actions 工作流；推送 `v*` tag 或手动运行后，会分别在 macOS、Windows 与 Linux 官方 runner 上生成安装包。也可运行 `npm run audit:win` 审计成品中的文件白名单、只查看功能边界和禁止远端写入的请求策略。
 
 ## 代理
 

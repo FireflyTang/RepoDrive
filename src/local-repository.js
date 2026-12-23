@@ -22,7 +22,7 @@ class LocalRepository {
     this.queue = result.catch(() => {});
     return result;
   }
-  async git(args, { network = false } = {}) {
+  async git(args, { network = false, signal } = {}) {
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_TRACE: '0', GIT_TRACE_CURL: '0', GIT_CURL_VERBOSE: '0' };
     // Supply credentials only to this process, not in repository configuration or arguments.
     if (network && this.token) {
@@ -32,9 +32,10 @@ class LocalRepository {
     }
     if (network && this.proxy) { env.HTTPS_PROXY = this.proxy; env.HTTP_PROXY = this.proxy; }
     try {
-      const { stdout } = await exec('git', ['-C', this.directory, ...args], { env, maxBuffer: 16 * 1024 * 1024, timeout: 120000 });
+      const { stdout } = await exec('git', ['-C', this.directory, ...args], { env, signal, maxBuffer: 16 * 1024 * 1024, timeout: 120000 });
       return stdout;
     } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       if (error.code === 'ENOENT') throw new Error('未找到 Git，请先安装 Git 并重启 RepoDrive。');
       const auth = this.token ? Buffer.from(`x-access-token:${this.token}`).toString('base64') : '';
       const message = String(error.stderr || error.message || 'Git 操作失败').replaceAll(this.token || '\u0000', '[已隐藏]').replaceAll(auth || '\u0000', '[已隐藏]');
@@ -54,13 +55,14 @@ class LocalRepository {
     if (actual !== this.remote) throw new Error('本地仓库地址不匹配。');
   }
   async sync() { return this.serial(() => this.syncUnlocked()); }
-  async syncUnlocked() {
+  async syncUnlocked(signal) {
+      signal?.throwIfAborted();
       await this.initialize();
       const status = await this.git(['status', '--porcelain', '--untracked-files=all']);
       if (status.trim()) throw new Error('本地有未同步的修改，请先处理后再刷新。');
-      try { await this.git(['fetch', '--no-tags', 'origin', `refs/heads/${this.branch}`], { network: true }); }
+      try { await this.git(['fetch', '--no-tags', 'origin', `refs/heads/${this.branch}`], { network: true, signal }); }
       catch (error) {
-        const refs = (await this.git(['ls-remote', '--heads', 'origin'], { network: true })).trim();
+        const refs = (await this.git(['ls-remote', '--heads', 'origin'], { network: true, signal })).trim();
         let head = ''; try { head = (await this.git(['rev-parse', '--verify', 'HEAD'])).trim(); } catch {}
         if (refs || head) throw error;
         await fs.writeFile(path.join(this.directory, '.git', 'repodrive-synced'), 'EMPTY');
@@ -111,11 +113,13 @@ class LocalRepository {
     }
     return fs.readFile(current);
   }
-  async commitChanges(changes, message) {
+  async commitChanges(changes, message, { signal, onProgress } = {}) {
     if (this.readOnly) throw new Error('只查看模式不允许修改仓库。');
     return this.serial(async () => {
-      await this.syncUnlocked();
+      await this.syncUnlocked(signal);
+      signal?.throwIfAborted();
       for (const change of changes) {
+        signal?.throwIfAborted();
         const segments = String(change.path).split('/');
         if (!segments.length || segments.some(x => !x || x === '.' || x === '..' || x.toLowerCase() === '.git' || x.includes('\\'))) throw new Error('文件路径无效。');
         const target = path.join(this.directory, ...segments);
@@ -130,11 +134,14 @@ class LocalRepository {
         if (change.delete) await fs.rm(target, { recursive: true, force: true });
         else { await fs.mkdir(path.dirname(target), { recursive: true }); await fs.writeFile(target, change.bytes); }
       }
-      await this.git(['add', '-f', '-A', '--', ...changes.map(c => c.path)]);
+      signal?.throwIfAborted();
+      await this.git(['add', '-f', '-A', '--', ...changes.map(c => c.path)], { signal });
       const status = (await this.git(['status', '--porcelain'])).trim();
       if (!status) return;
-      await this.git(['-c', 'user.name=RepoDrive', '-c', 'user.email=repodrive@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', message]);
-      await this.pushUnlocked();
+      await this.git(['-c', 'user.name=RepoDrive', '-c', 'user.email=repodrive@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', message], { signal });
+      signal?.throwIfAborted();
+      onProgress?.({ phase:'uploading', gitProgress:'正在推送提交' });
+      await this.pushUnlocked(signal);
     });
   }
   async resetHistory() {
@@ -150,9 +157,9 @@ class LocalRepository {
       return { previousCommitSha: old, commitSha: commit };
     });
   }
-  async pushUnlocked() {
+  async pushUnlocked(signal) {
     if (this.readOnly) throw new Error('只查看模式不允许推送。');
-    await this.git(['push', 'origin', `HEAD:refs/heads/${this.branch}`], { network: true });
+    await this.git(['push', 'origin', `HEAD:refs/heads/${this.branch}`], { network: true, signal });
     const head = (await this.git(['rev-parse', 'HEAD'])).trim();
     await fs.writeFile(path.join(this.directory, '.git', 'repodrive-synced'), head);
   }
