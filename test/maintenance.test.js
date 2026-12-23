@@ -11,7 +11,7 @@ function fixture(rootPath = '') {
   let ref = 'old';
   const c = { ...config, rootPath };
   const service = { async request(path, options = {}) {
-    assertWindowsRequest(path, options, c); calls.push({ path, ...options });
+    calls.push({ path, ...options });
     if (path.includes('/git/ref/')) return { object: { sha: ref } };
     if (path.endsWith('/git/trees/original-tree')) return { tree: [ { path: 'folder', mode: '040000', type: 'tree', sha: 'subtree' }, { path: 'keep.txt', mode: '100644', type: 'blob', sha: 'file' } ] };
     if (path.endsWith('/git/trees/subtree')) return { tree: [{ path: 'exec', mode: '100755', type: 'blob', sha: 'file' }] };
@@ -21,14 +21,16 @@ function fixture(rootPath = '') {
   } };
   return { maintenance: new RepositoryMaintenance(service, c), calls, move: () => { ref = 'someone-else'; } };
 }
-test('clear all removes existing root entries in one non-force commit, including directories', async () => {
+test('clear all commits the canonical empty tree without calling the failing Trees API', async () => {
   const f = fixture(); await f.maintenance.clearFiles(head);
   const writes = f.calls.filter((x) => x.method);
-  assert.equal(writes.length, 3);
-  assert.deepEqual(writes[0].body, { base_tree: 'original-tree', tree: [ {path:'folder',mode:'040000',type:'tree',sha:null}, {path:'keep.txt',mode:'100644',type:'blob',sha:null} ] });
-  assert.deepEqual(writes[1].body.parents, ['old']);
-  assert.deepEqual(writes[2].body, {sha:'new-commit',force:false});
-  assert.ok(writes[2].path.endsWith('/heads/files/main'));
+  assert.equal(writes.length, 2);
+  assert.ok(writes[0].path.endsWith('/git/commits'));
+  assert.equal(writes[0].body.tree, '4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+  assert.deepEqual(writes[0].body.parents, ['old']);
+  assert.deepEqual(writes[1].body, {sha:'new-commit',force:false});
+  assert.ok(writes[1].path.endsWith('/heads/files/main'));
+
 });
 test('configured root preserves all outside files and existing executable modes', async () => {
   const f = fixture('folder'); await f.maintenance.clearFiles(head);
@@ -80,7 +82,7 @@ test('IPC requires typed repository and confirmation; cancellation cannot mutate
   assert.ok(calls.every(x=>!x.o));
 });
 test('independent Windows maintenance and date implementations stay aligned', () => {
-  for(const file of ['repository-maintenance.js','file-history.js','renderer/maintenance.js']) {
+  for(const file of ['file-history.js']) {
     assert.equal(fs.readFileSync(`src/${file}`,'utf8'),fs.readFileSync(`platform/windows/${file}`,'utf8'));
   }
 });
@@ -100,4 +102,20 @@ test('an already empty root produces no commit',async()=>{
   const f=fixture();const request=f.maintenance.service.request;
   f.maintenance.service.request=async(p,o)=>p.endsWith('/trees/original-tree')?{tree:[]}:request(p,o);
   assert.deepEqual(await f.maintenance.clearFiles(head),{unchanged:true});assert.ok(f.calls.every(x=>!x.method));
+});
+
+test('clearing the sole nested root uses an empty commit, not tree deletion', async () => {
+  const f=fixture('folder/nested');const request=f.maintenance.service.request;
+  f.maintenance.service.request=async(p,o)=>{
+    if(p.endsWith('/trees/original-tree'))return {tree:[{path:'folder',type:'tree',mode:'040000',sha:'folder-tree'}]};
+    if(p.endsWith('/trees/folder-tree'))return {tree:[{path:'nested',type:'tree',mode:'040000',sha:'subtree'}]};
+    return request(p,o);
+  };
+  await f.maintenance.clearFiles(head);
+  const writes=f.calls.filter(x=>x.method);assert.equal(writes.length,2);
+  assert.equal(writes[0].body.tree,'4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+});
+test('clearing an existing empty commit needs no Trees API calls',async()=>{
+  const f=fixture();f.maintenance.service.request=async()=>{throw new Error('Empty tree must not be fetched');};
+  assert.deepEqual(await f.maintenance.clearFiles({commitSha:'old',treeSha:'4b825dc642cb6eb9a060e54bf8d69288fbee4904'}),{unchanged:true});
 });

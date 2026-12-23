@@ -10,11 +10,11 @@
 
 - macOS：桌面客户端支持浏览、下载、上传、重命名和删除文件及完整目录；目录保持原层级，不压缩，并支持拖放到根目录上传。
 - Linux：CLI 和 Skill 支持浏览、下载、上传与重命名；桌面安装包暂未提供。
-- Windows：独立的无上传构建，可浏览、下载、删除、清空文件和清除历史。安装包不包含 macOS 主程序、CLI、上传界面、上传处理器或上传请求。
+- Windows：独立的只查看构建，可浏览和下载文件、查看和复制剪贴板文字；不提供远端写入功能。需要安装 Git for Windows，并确保 git 可在 PATH 中找到。
 - macOS、Windows 和 Linux CLI：都可指定 HTTP/HTTPS 代理。
 - Token 使用 Electron `safeStorage` 加密后保存在当前用户的应用数据目录，不会写进代码仓。
 
-RepoDrive 使用 GitHub API，因此单文件不能超过 100 MB。它适合文档、图片、压缩包和小型项目资料，不适合频繁同步或超大文件。一次选择或拖入的多个文件会合并为一个 Git commit；重命名会复制到新名称后删除旧名称，也会产生提交。
+桌面客户端维护本地 Git 工作副本：浏览读取本地内容，刷新同步远端；macOS 的修改会先同步，再提交并推送。GitHub 对单文件有限制。一次选择或拖入的多个文件会合并为一个提交。
 
 macOS 客户端还支持直接粘贴剪贴板图片或文字、勾选多个项目后一次提交删除，以及保留当前文件并将当前分支重置为单个根提交。历史重置类似 force push，需要输入完整仓库名并再次确认；它不会保证 GitHub 服务端立即物理擦除不可达对象。
 
@@ -27,7 +27,6 @@ macOS 客户端还支持直接粘贴剪贴板图片或文字、勾选多个项�
 建议创建 fine-grained personal access token，并且只授权目标仓库：
 
 - Windows 浏览/下载：公开仓可不填 Token，私有仓需要 Contents: Read-only
-- Windows 删除：Repository permissions → Contents: Read and write
 - macOS/Linux 上传：Repository permissions → Contents: Read and write
 
 公开仓库浏览和下载可不填写 Token。macOS 桌面端以及 macOS/Linux CLI 可复用本机 GitHub CLI 登录；否则私有仓库和上传操作必须填写 Token。桌面端填写的 Token 会使用系统安全存储加密。
@@ -69,7 +68,7 @@ macOS 发布流程会在生成 DMG/ZIP 前封装并校验应用签名，随后�
 DMG 做严格验签。公开构建没有 Apple Developer ID；首次打开时如 macOS 提示
 无法验证开发者，请在 Finder 中右键 RepoDrive，选择“打开”。
 
-Windows 安装包应当在 Windows 上构建。仓库附带 GitHub Actions 工作流；推送 `v*` tag 或手动运行后，会分别在 macOS 与 Windows 官方 runner 上生成安装包。也可运行 `npm run audit:win` 审计成品中的文件白名单、上传功能禁令和仅允许删除及限定清理操作的请求策略。
+Windows 安装包应当在 Windows 上构建。仓库附带 GitHub Actions 工作流；推送 `v*` tag 或手动运行后，会分别在 macOS 与 Windows 官方 runner 上生成安装包。也可运行 `npm run audit:win` 审计成品中的文件白名单、只查看功能边界和禁止远端写入的请求策略。
 
 ## 代理
 

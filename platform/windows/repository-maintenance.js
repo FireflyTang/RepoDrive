@@ -1,6 +1,9 @@
 'use strict';
 
 const { normalizeRepoPath } = require('./validation');
+// SHA-1 of Git's canonical empty tree. GitHub accepts it in commits even
+// though creating/reading an empty tree through the Trees API returns 404.
+const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 // No content creation: only remove existing tree entries, or reuse the current
 // tree in a parentless commit. Kept separate from macOS upload implementation.
@@ -35,17 +38,22 @@ class RepositoryMaintenance {
   async clearFiles(head) {
     const scope = normalizeRepoPath(this.config.rootPath);
     let treeSha = head.treeSha;
+    let clearsEntireTree = true;
+    if (treeSha === EMPTY_TREE_SHA) return { unchanged: true };
     for (const segment of scope.split('/').filter(Boolean)) {
       const tree = await this.request(`/git/trees/${treeSha}`);
       if (tree.truncated) throw new Error('目录列表不完整，已停止清空操作。');
       const entry = tree.tree.find((item) => item.path === segment);
       if (!entry) return { unchanged: true };
       if (entry.type !== 'tree') throw new Error('配置的根目录不是文件夹。');
+      if (tree.tree.some((item) => item.path !== segment)) clearsEntireTree = false;
       treeSha = entry.sha;
+      if (treeSha === EMPTY_TREE_SHA) return { unchanged: true };
     }
     const tree = await this.request(`/git/trees/${treeSha}`);
     if (tree.truncated) throw new Error('目录列表不完整，已停止清空操作。');
     if (!tree.tree.length) return { unchanged: true };
+    if (clearsEntireTree) return this.finish(head, EMPTY_TREE_SHA, false);
     const deletions = tree.tree.map(({ path, mode, type }) => ({ path: [scope, path].filter(Boolean).join('/'), mode, type, sha: null }));
     await this.unchanged(head);
     const empty = await this.request('/git/trees', { method: 'POST', body: { base_tree: head.treeSha, tree: deletions } });

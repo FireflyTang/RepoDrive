@@ -5,6 +5,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const settings = require('./settings-store');
 const { GitHubService } = require('./github-service');
+const { LocalRepository } = require('./local-repository');
+const crypto = require('node:crypto');
 const { localGitHubToken } = require('./local-gh-auth');
 const { canUpload, assertUploadAllowed, assertCredentialPolicy } = require('./platform-policy');
 const { normalizeRepoPath, parseRepository, validateBranch, validateProxy } = require('./validation');
@@ -21,7 +23,27 @@ function resolvedConfig() {
   return runtimeConfig;
 }
 
-const github = new GitHubService(resolvedConfig);
+const api = new GitHubService(resolvedConfig);
+let localInstance; let localKey;
+function localRepo() {
+  const c = resolvedConfig();
+  const key = `${c.owner}/${c.repo}:${c.branch}`;
+  if (!localInstance || localKey !== key) {
+    const id = crypto.createHash('sha256').update(key).digest('hex');
+    localInstance = new LocalRepository(path.join(app.getPath('userData'), 'repositories', id), { remote: `https://github.com/${c.owner}/${c.repo}.git`, branch: c.branch, token: c.token, proxy: c.proxy });
+    localKey = key;
+  } else { localInstance.token = c.token; localInstance.proxy = c.proxy; }
+  return localInstance;
+}
+const github = {
+  validateRepository: () => api.validateRepository(),
+  list: (p) => localRepo().list(p),
+  listRecent: (p) => localRepo().list(p),
+  downloadFile: (p) => localRepo().readFile(p),
+  uploadFile: (p, bytes, message) => localRepo().commitChanges([{ path: p, bytes }], message),
+  deleteFile: (p, _sha, message) => localRepo().commitChanges([{ path: p, delete: true }], message),
+  commitChanges: (changes, message) => localRepo().commitChanges(changes, message)
+};
 
 async function validateRepositoryAccess() {
   const repo = await github.validateRepository();
@@ -76,12 +98,8 @@ async function collectRemoteFiles(repoPath, result = []) {
 }
 
 async function assertRemotePathMissing(repoPath) {
-  try {
-    await github.list(repoPath);
-  } catch (error) {
-    if (error.status === 404) return;
-    throw error;
-  }
+  try { await localRepo().git(['cat-file', '-e', `HEAD:${repoPath}`]); }
+  catch { return; }
   throw new Error('同一目录下已经存在这个名称，请换一个名称。');
 }
 
@@ -105,19 +123,13 @@ async function renameRemoteItem(item, newName) {
   const files = item.type === 'dir' ? await collectRemoteFiles(oldPath) : [{ path: oldPath, sha: item.sha }];
   if (!files.length) throw new Error('GitHub 不保存空目录，无法重命名这个目录。');
 
-  for (let index = 0; index < files.length; index += 1) {
-    const file = files[index];
+  const changes = [];
+  for (const file of files) {
     const suffix = item.type === 'dir' ? file.path.slice(oldPath.length).replace(/^\//, '') : '';
     const destination = [newPath, suffix].filter(Boolean).join('/');
-    mainWindow?.webContents.send('transfer:progress', { kind: 'rename', current: file.path, completed: index, total: files.length * 2 });
-    await github.uploadFile(destination, await github.downloadFile(file.path), `Rename ${oldPath} to ${newPath} via RepoDrive`);
+    changes.push({ path: destination, bytes: await github.downloadFile(file.path) }, { path: file.path, delete: true });
   }
-  for (let index = 0; index < files.length; index += 1) {
-    const file = files[index];
-    mainWindow?.webContents.send('transfer:progress', { kind: 'rename', current: file.path, completed: files.length + index, total: files.length * 2 });
-    await github.deleteFile(file.path, file.sha, `Rename ${oldPath} to ${newPath} via RepoDrive`);
-  }
-  mainWindow?.webContents.send('transfer:progress', { kind: 'rename', completed: files.length * 2, total: files.length * 2 });
+  await github.commitChanges(changes, `Rename ${oldPath} to ${newPath} via RepoDrive`);
   return { renamed: true, path: newUiPath, files: files.length };
 }
 
@@ -176,21 +188,25 @@ async function uploadClipboard(current) {
   assertUploadAllowed();
   if (!resolvedConfig().token) throw new Error('上传需要 GitHub 写权限。请先运行 gh auth login，或在连接设置中填写 Token。');
   const image = clipboard.readImage();
-  let name;
-  let bytes;
-  let kind;
-  if (!image.isEmpty()) {
-    name = clipboardFileName('png'); bytes = image.toPNG(); kind = '图片';
-  } else {
-    const value = clipboard.readText();
-    if (!value) throw new Error('剪贴板中没有可上传的图片或文字。');
-    name = clipboardFileName('txt'); bytes = Buffer.from(value, 'utf8'); kind = '文字';
+  if (!image.isEmpty()) { const name = clipboardFileName('png'); await localRepo().commitChanges([{ path: scopedPath(current, name), bytes: image.toPNG() }], 'Upload clipboard image via RepoDrive'); return { kind:'图片', name }; }
+  const value = clipboard.readText();
+  if (Buffer.byteLength(value, 'utf8') > 512 * 1024) throw new Error('剪贴板文字不能超过 512 KB。');
+  if (!value) throw new Error('剪贴板中没有文字。');
+  const id = crypto.randomUUID();
+  const entry = { id, text: value, createdAt: new Date().toISOString() };
+  await localRepo().commitChanges([{ path: `.repodrive/clipboard/clip-${id}.json`, bytes: Buffer.from(JSON.stringify(entry), 'utf8') }], 'Add clipboard text via RepoDrive');
+  return { kind: '文字', name: '剪贴板文字' };
+}
+
+async function listClipboard() {
+  const folder = path.join(localRepo().directory, '.repodrive', 'clipboard');
+  let names; try { names = await fs.readdir(folder); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const items = [];
+  for (const name of names) {
+    if (!/^clip-[0-9a-f-]{36}\.json$/i.test(name)) continue;
+    try { const bytes = await localRepo().readFile(`.repodrive/clipboard/${name}`); if (bytes.length > 1024 * 1024) continue; const item = JSON.parse(bytes.toString('utf8')); if (name === `clip-${item.id}.json` && typeof item.text === 'string' && Number.isFinite(Date.parse(item.createdAt))) items.push(item); } catch { /* skip invalid entries */ }
   }
-  const remotePath = scopedPath(current, name);
-  await github.commitChanges([{ path: remotePath, bytes }], `Upload clipboard ${kind} via RepoDrive`, (progress) => {
-    mainWindow?.webContents.send('transfer:progress', { kind: 'upload', ...progress });
-  });
-  return { name, kind, path: remotePath };
+  return items.sort((a,b) => Date.parse(b.createdAt)-Date.parse(a.createdAt));
 }
 
 function collapseSelectedItems(items) {
@@ -226,6 +242,7 @@ function registerIpc() {
     try {
       await applyProxy(clean.proxy);
       const repo = await validateRepositoryAccess();
+      await localRepo().sync();
       const saved = settings.save(clean);
       runtimeConfig = { ...saved, ...parsed, token: runtimeConfig.token };
       return { settings: saved, repo };
@@ -239,9 +256,22 @@ function registerIpc() {
     const c = resolvedConfig();
     if (!c.owner || !c.repo) throw new Error('请先配置代码仓。');
     await applyProxy(c.proxy);
-    return validateRepositoryAccess();
+    const result = await validateRepositoryAccess();
+    await localRepo().sync();
+    return result;
   });
+  ipcMain.handle('clipboard:list', () => listClipboard());
+  ipcMain.handle('clipboard:copy', async (_event, id) => { const item = (await listClipboard()).find(x => x.id === id); if (!item) throw new Error('找不到这条文字。'); clipboard.writeText(item.text); });
+  ipcMain.handle('clipboard:delete', async (_event, id) => { if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('内容编号无效。'); const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['取消','删除'], defaultId: 0, cancelId: 0, message: '删除这条剪贴板文字？' }); if (confirmation.response !== 1) return { canceled: true }; await localRepo().commitChanges([{path: `.repodrive/clipboard/clip-${id}.json`, delete:true}], 'Delete clipboard text via RepoDrive'); return {canceled:false}; });
+  ipcMain.handle('repo:sync', () => localRepo().sync());
+  ipcMain.handle('repo:retryPush', () => localRepo().retryPush());
   ipcMain.handle('repo:list', (_event, current) => github.listRecent(scopedPath(current)));
+  ipcMain.handle('repo:copyText', async (_event, item) => {
+    if (item.type !== 'file' || !/\.txt$/i.test(item.path) || item.size > 1024 * 1024) throw new Error('只能复制不超过 1 MB 的文本文件。');
+    const bytes = await github.downloadFile(scopedPath('', item.path));
+    if (bytes.length > 1024 * 1024) throw new Error('文本超过 1 MB，无法复制。');
+    clipboard.writeText(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  });
   ipcMain.handle('repo:download', async (_event, item) => {
     const repoPath = scopedPath('', item.path);
     if (item.type === 'dir') {
@@ -318,7 +348,22 @@ function registerIpc() {
   });
   ipcMain.handle('repo:uploadDropped', (_event, localPaths) => uploadDroppedPaths(localPaths));
   ipcMain.handle('repo:uploadClipboard', (_event, current) => uploadClipboard(current));
-  require('./repository-maintenance').registerMaintenance({ ipcMain, dialog, getWindow: () => mainWindow, getConfig: resolvedConfig, createService: (config) => new GitHubService(() => config) });
+  for (const [channel, reset] of [['repo:clearFiles', false], ['repo:clearHistory', true]]) {
+    ipcMain.handle(channel, async (_event, confirmationName) => {
+      const config = { ...resolvedConfig() };
+      if (confirmationName !== `${config.owner}/${config.repo}`) throw new Error('请输入已保存的完整代码仓名称以确认。');
+      const result = await dialog.showMessageBox(mainWindow, { type:'warning', buttons:['取消', reset ? '清除历史' : '清空全部文件'], defaultId:0, cancelId:0, title:'最后确认', message:`${config.owner}/${config.repo} · ${config.branch}`, detail:reset ? '保留文件并重写整个分支历史。' : `删除 ${config.rootPath || '整个分支'} 中全部文件，保留旧历史。` });
+      if (result.response !== 1) return { canceled:true };
+      const current = resolvedConfig();
+      if (['owner','repo','branch','rootPath'].some(key => current[key] !== config[key])) throw new Error('连接设置已变化，请重新确认。');
+      if (reset) return { canceled:false, ...await localRepo().resetHistory() };
+      await localRepo().sync();
+      const paths = (await localRepo().git(['ls-files', '-z', '--', ...(config.rootPath ? [config.rootPath] : [])])).split('\0').filter(Boolean);
+      if (!paths.length) return { canceled:false, unchanged:true };
+      await localRepo().commitChanges(paths.map(p => ({path:p, delete:true})), 'Clear file drive via RepoDrive');
+      return { canceled:false, unchanged:false };
+    });
+  }
 }
 
 function createWindow() {

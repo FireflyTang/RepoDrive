@@ -56,7 +56,7 @@ class GitHubService {
   async validateRepository() {
     const c = this.getConfig();
     const repo = await this.request(this.repoPrefix(c));
-    await this.request(`${this.repoPrefix(c)}/branches/${encodeURIComponent(c.branch)}`);
+    try { await this.request(`${this.repoPrefix(c)}/branches/${encodeURIComponent(c.branch)}`); } catch (error) { if (!(error.status === 404 && repo.size === 0)) throw error; }
     return { fullName: repo.full_name, private: repo.private, permissions: repo.permissions || {}, defaultBranch: repo.default_branch };
   }
 

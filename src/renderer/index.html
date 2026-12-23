@@ -26,12 +26,12 @@
       <section id="filesView" class="view">
         <header class="topbar">
           <div><h1>目录树</h1><div class="breadcrumbs" id="breadcrumbs"></div></div>
-          <div class="actions"><button class="button secondary" id="refreshButton">↻ 刷新</button><button class="button secondary upload-action" id="pasteButton">粘贴剪贴板</button><button class="button secondary upload-action" id="uploadFolderButton">▰ 上传目录</button><button class="button primary upload-action" id="uploadButton">＋ 上传文件</button></div>
+          <div class="actions"><button class="button secondary" id="refreshButton" title="同步远端">↻ 刷新</button><button class="button secondary" id="retryPushButton">重试推送</button><button class="button secondary upload-action" id="pasteButton">粘贴剪贴板</button><button class="button secondary upload-action" id="uploadFolderButton">▰ 上传目录</button><button class="button primary upload-action" id="uploadButton">＋ 上传文件</button></div>
         </header>
         <div class="notice readonly" id="readonlyNotice">Windows 无上传模式 · 可浏览、下载和删除，上传功能已永久禁用</div>
         <div class="batch-toolbar hidden" id="batchToolbar"><span id="selectionCount">已选择 0 项</span><button class="button secondary" id="clearSelectionButton">取消选择</button><button class="button danger" id="batchDeleteButton">批量删除</button></div>
         <div class="transfer hidden" id="transferBanner"><span class="spinner"></span><div><strong id="transferTitle">正在传输</strong><small id="transferDetail"></small><div class="progress-track"><span id="progressBar"></span></div></div></div>
-        <div class="content-card" id="dropZone">
+        <div id="syncStatus" role="status" style="margin:0 0 10px;color:#687386;font-size:12px"></div><div class="clipboard-panel"><h2>剪贴板</h2><div id="clipboardList"></div></div><div class="content-card" id="dropZone">
           <div class="drop-overlay" id="dropOverlay"><div><strong>上传到根目录</strong><span>松开即可上传文件或文件夹</span></div></div>
           <p class="sort-note">最近上传 / 更新优先 · 按最后提交时间</p><div class="table-head"><span>选择 / 名称</span><span>大小</span><span>操作</span></div>
           <div id="fileList" class="file-list"></div>

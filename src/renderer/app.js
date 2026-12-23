@@ -1,3 +1,16 @@
+async function renderClipboard() {
+  const list = $('clipboardList'); const items = await window.repoDrive.listClipboard(); list.replaceChildren();
+  if (!items.length) { list.textContent = '还没有剪贴板文字'; return; }
+  for (const item of items) {
+    const row = document.createElement('div'); row.className = 'clip-entry';
+    const body = document.createElement('pre'); body.textContent = item.text;
+    const date = document.createElement('small'); date.textContent = new Date(item.createdAt).toLocaleString();
+    const copy = document.createElement('button'); copy.textContent = '复制'; copy.onclick = async () => { try { await window.repoDrive.copyClipboard(item.id); showToast('已复制'); } catch(error) { showToast(errorMessage(error), true); } };
+    row.append(body, date, copy);
+    const remove = document.createElement('button'); remove.textContent = '删除'; remove.onclick = async () => { try { const result = await window.repoDrive.deleteClipboard(item.id); if (!result.canceled) await refreshTree(); } catch(error) { showToast(errorMessage(error), true); } }; row.append(remove);
+    list.append(row);
+  }
+}
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -16,7 +29,7 @@ function formatSize(bytes) { if (!bytes) return '—'; const units = ['B', 'KB',
 function joinPath(...parts) { return parts.filter(Boolean).join('/'); }
 
 function icon(kind) {
-  const paths = { folder: 'M3 5.5h6l2 2h10v11H3z', file: 'M6 2.5h8l4 4v15H6z M14 2.5v5h4', download: 'M12 3v12m-4-4 4 4 4-4M5 20h14', trash: 'M4 7h16M9 7V4h6v3m-8 0 1 14h8l1-14', chevron: 'M9 5l6 7-6 7', rename: 'M4 20l4.5-1 10-10-3.5-3.5-10 10z M13.8 6.7l3.5 3.5' };
+  const paths = { folder: 'M3 5.5h6l2 2h10v11H3z', file: 'M6 2.5h8l4 4v15H6z M14 2.5v5h4', download: 'M12 3v12m-4-4 4 4 4-4M5 20h14', trash: 'M4 7h16M9 7V4h6v3m-8 0 1 14h8l1-14', copy: 'M8 7h12v14H8z M4 17V3h12', chevron: 'M9 5l6 7-6 7', rename: 'M4 20l4.5-1 10-10-3.5-3.5-10 10z M13.8 6.7l3.5 3.5' };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.classList.add('ui-icon', `icon-${kind}`);
   for (const segment of paths[kind].split(' M')) { const child = document.createElementNS('http://www.w3.org/2000/svg', 'path'); child.setAttribute('d', segment.startsWith('M') ? segment : `M${segment}`); svg.append(child); }
@@ -102,10 +115,18 @@ function renderTree() {
   updateBatchToolbar();
 }
 
-async function refreshTree() {
-  const expanded = [...state.expanded].sort((a, b) => a.split('/').length - b.split('/').length); state.tree.clear(); state.selectedItems.clear();
-  try { await loadDirectory(''); for (const remotePath of expanded) { try { await loadDirectory(remotePath); } catch { state.expanded.delete(remotePath); } } setConnected(true); renderTree(); }
-  catch (error) { setConnected(false); state.tree.clear(); renderTree(); showToast(errorMessage(error), true); }
+async function refreshTree(skipSync = false) {
+  const expanded = [...state.expanded].sort((a,b) => a.split('/').length-b.split('/').length);
+  const previous = new Map(state.tree); state.selectedItems.clear();
+  $('syncStatus').textContent = skipSync ? '' : '正在同步…';
+  try {
+    if (!skipSync) await window.repoDrive.sync();
+    await renderClipboard(); state.tree.clear(); await loadDirectory('');
+    await Promise.all(expanded.map(async p => { try { await loadDirectory(p); } catch { state.expanded.delete(p); } }));
+    setConnected(true); renderTree(); $('syncStatus').textContent = '已同步';
+  } catch (error) {
+    state.tree = previous; renderTree(); $('syncStatus').textContent = '同步失败'; showToast(errorMessage(error), true);
+  }
 }
 
 async function download(item) { try { showToast(`正在下载 ${item.name}…`); const result = await window.repoDrive.download({ ...item, path: item.uiPath }); if (!result.canceled) showToast('下载完成，已在文件管理器中显示'); } catch (error) { showToast(errorMessage(error), true); } finally { hideTransfer(); } }
@@ -165,10 +186,11 @@ async function init() {
   if (!info.canUpload) $('tokenHint').textContent = 'Windows 浏览/下载可使用只读 Token；删除需要 Contents: Read and write 权限，但客户端仍无法上传。';
   for (const id of ['repository', 'branch', 'rootPath', 'proxy']) $(id).value = saved[id] || '';
   $('clearTokenRow').classList.toggle('hidden', !saved.hasToken); if (saved.hasToken) $('token').placeholder = '已安全保存；留空则保持不变';
-  if (saved.repository) { try { const repo = await window.repoDrive.connect(); setConnected(true, repo.fullName); await refreshTree(); } catch (error) { setConnected(false); showToast(errorMessage(error), true); showView('settings'); } }
+  if (saved.repository) { try { await renderClipboard(); await loadDirectory(''); setConnected(true); renderTree(); $('syncStatus').textContent = '正在同步…'; } catch {} try { const repo = await window.repoDrive.connect(); setConnected(true, repo.fullName); await refreshTree(true); } catch (error) { $('syncStatus').textContent = '同步失败'; showToast(errorMessage(error), true); if (!state.tree.has('')) showView('settings'); } }
 }
 
-$('filesNav').onclick = () => showView('files'); $('settingsNav').onclick = () => showView('settings'); $('setupButton').onclick = () => showView('settings'); $('refreshButton').onclick = refreshTree;
+$('retryPushButton').onclick = async () => { try { await window.repoDrive.retryPush(); showToast('推送完成'); await refreshTree(); } catch (error) { showToast(errorMessage(error), true); } };
+$('filesNav').onclick = () => showView('files'); $('settingsNav').onclick = () => showView('settings'); $('setupButton').onclick = () => showView('settings'); $('refreshButton').onclick = () => refreshTree();
 async function upload(kind) { if (!state.canUpload || !state.connected) return; const method = kind === 'directory' ? 'uploadDirectory' : 'uploadFiles'; try { for (const el of document.querySelectorAll('.upload-action')) el.disabled = true; const result = await window.repoDrive[method](state.selectedPath); if (!result.canceled) { showToast(kind === 'directory' ? `目录 ${result.directory} 上传完成，共 ${result.uploaded.length} 个文件` : `已上传 ${result.uploaded.length} 个文件`); await refreshTree(); } } catch (error) { showToast(errorMessage(error), true); } finally { hideTransfer(); for (const el of document.querySelectorAll('.upload-action')) el.disabled = !state.connected; } }
 $('uploadButton').onclick = () => upload('files'); $('uploadFolderButton').onclick = () => upload('directory');
 $('clearSelectionButton').onclick = () => { state.selectedItems.clear(); renderTree(); };
@@ -176,7 +198,7 @@ $('batchDeleteButton').onclick = removeSelected;
 
 async function pasteClipboard() {
   if (!state.canUpload || !state.connected) return;
-  try { const result = await window.repoDrive.uploadClipboard(state.selectedPath); showToast(`已将剪贴板${result.kind}上传为 ${result.name}`); await refreshTree(); }
+  try { const result = await window.repoDrive.uploadClipboard(state.selectedPath); showToast('剪贴板文字已同步'); await refreshTree(); }
   catch (error) { showToast(errorMessage(error), true); }
   finally { hideTransfer(); }
 }

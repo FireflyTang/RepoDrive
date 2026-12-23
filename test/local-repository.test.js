@@ -1,0 +1,68 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { LocalRepository } = require('../src/local-repository');
+function git(dir, ...args) { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+test('local sync follows remote and refuses to overwrite local modifications', async t => {
+ const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'repodrive-sync-')); t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+ const source = path.join(tmp, 'source'); await fs.mkdir(source); git(source, 'init', '-b', 'main'); git(source, 'config', 'user.name', 'Test'); git(source, 'config', 'user.email', 'test@example.invalid');
+ await fs.writeFile(path.join(source, 'a.txt'), 'first'); git(source, 'add', '.'); git(source, 'commit', '-m', 'first');
+ const checkout = path.join(tmp, 'checkout'); const local = new LocalRepository(checkout, { remote: source, branch: 'main', readOnly: true });
+ await local.sync(); assert.equal(await fs.readFile(path.join(checkout, 'a.txt'), 'utf8'), 'first');
+ await fs.writeFile(path.join(source, 'a.txt'), 'second'); git(source, 'commit', '-am', 'second'); await local.sync();
+ assert.equal(await fs.readFile(path.join(checkout, 'a.txt'), 'utf8'), 'second');
+ await fs.writeFile(path.join(checkout, 'a.txt'), 'unsynced'); await assert.rejects(local.sync(), /未同步/);
+ assert.equal(await fs.readFile(path.join(checkout, 'a.txt'), 'utf8'), 'unsynced');
+});
+test('writes synchronize first, push the result, and read-only rejects writes', async t => {
+ const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'repodrive-write-')); t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+ const source = path.join(tmp, 'source'); await fs.mkdir(source); git(source, 'init', '-b', 'main'); git(source, 'config', 'user.name', 'Test'); git(source, 'config', 'user.email', 'test@example.invalid');
+ await fs.writeFile(path.join(source, 'a'), 'one'); git(source, 'add', '.'); git(source, 'commit', '-m', 'first');
+ const remote = path.join(tmp, 'remote.git'); execFileSync('git', ['clone', '--bare', source, remote], { stdio: 'ignore' });
+ const repo = new LocalRepository(path.join(tmp, 'work'), { remote, branch: 'main' });
+ await repo.commitChanges([{ path: 'folder/text.txt', bytes: Buffer.from('hello') }], 'add');
+ assert.equal(execFileSync('git', ['--git-dir', remote, 'show', 'main:folder/text.txt'], { encoding: 'utf8' }), 'hello');
+ const ro = new LocalRepository(path.join(tmp, 'ro'), { remote, branch: 'main', readOnly: true });
+ await assert.rejects(ro.commitChanges([{ path: 'bad', bytes: Buffer.from('bad') }], 'bad'), /只查看/);
+ await assert.rejects(ro.retryPush(), /只查看/);
+});
+test('Windows reader follows rewritten remote history and hides internal metadata', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-reader-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');
+ await fs.writeFile(path.join(source,'file.txt'),'text');await fs.mkdir(path.join(source,'.repodrive'));await fs.writeFile(path.join(source,'.repodrive','private'),'metadata');git(source,'add','.');git(source,'commit','-m','initial');
+ const {LocalRepository:Reader}=require('../platform/windows/local-repository');const reader=new Reader(path.join(tmp,'reader'),{remote:source,branch:'main',readOnly:true});
+ await reader.sync();assert.deepEqual((await reader.list()).map(x=>x.name),['file.txt']);assert.equal((await reader.readFile('file.txt')).toString(),'text');
+ git(source,'checkout','--orphan','fresh');git(source,'rm','-rf','.');await fs.writeFile(path.join(source,'new.txt'),'new');git(source,'add','.');git(source,'commit','-m','new history');git(source,'branch','-f','main','HEAD');
+ await reader.sync();assert.deepEqual((await reader.list()).map(x=>x.name),['new.txt']);assert.equal(await fs.stat(path.join(reader.directory,'file.txt')).then(()=>true,()=>false),false);
+ assert.equal(typeof reader.commitChanges,'undefined');assert.equal(typeof reader.retryPush,'undefined');
+});
+test('failed push preserves commit until retry', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-retry-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');await fs.writeFile(path.join(source,'a'),'one');git(source,'add','.');git(source,'commit','-m','initial');
+ const remote=path.join(tmp,'remote.git');execFileSync('git',['clone','--bare',source,remote],{stdio:'ignore'});
+ const hook=path.join(remote,'hooks','pre-receive');await fs.writeFile(hook,'#!/bin/sh\nexit 1\n',{mode:0o755});
+ const repo=new LocalRepository(path.join(tmp,'work'),{remote,branch:'main'});
+ await assert.rejects(repo.commitChanges([{path:'new',bytes:Buffer.from('unsynced')}],'new'),/Git 操作失败/);
+ await assert.rejects(repo.sync(),/未推送/);assert.equal((await repo.readFile('new')).toString(),'unsynced');
+ await fs.rm(hook);await repo.retryPush();await repo.sync();assert.equal(execFileSync('git',['--git-dir',remote,'show','main:new'],{encoding:'utf8'}),'unsynced');
+});
+test('empty remote can be browsed and receives its first commit', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-empty-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const remote=path.join(tmp,'empty.git');execFileSync('git',['init','--bare',remote],{stdio:'ignore'});
+ const repo=new LocalRepository(path.join(tmp,'work'),{remote,branch:'main'});await repo.sync();assert.deepEqual(await repo.list(),[]);
+ await repo.commitChanges([{path:'hello.txt',bytes:Buffer.from('hello')}],'first');
+ assert.equal(execFileSync('git',['--git-dir',remote,'show','main:hello.txt'],{encoding:'utf8'}),'hello');
+});
+test('history reset preserves the current tree and produces a root commit', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-reset-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');
+ await fs.writeFile(path.join(source,'a'),'first');git(source,'add','.');git(source,'commit','-m','one');await fs.writeFile(path.join(source,'a'),'latest');git(source,'commit','-am','two');
+ const remote=path.join(tmp,'remote.git');execFileSync('git',['clone','--bare',source,remote],{stdio:'ignore'});
+ const repo=new LocalRepository(path.join(tmp,'work'),{remote,branch:'main'});await repo.resetHistory();
+ assert.equal(execFileSync('git',['--git-dir',remote,'show','main:a'],{encoding:'utf8'}),'latest');
+ assert.equal(execFileSync('git',['--git-dir',remote,'rev-list','--count','main'],{encoding:'utf8'}).trim(),'1');await repo.sync();
+});

@@ -16,11 +16,9 @@ test('macOS client exposes confirmed file and directory deletion', () => {
   assert.match(preload, /repo:delete/);
 });
 
-test('Windows delete also requires confirmation and a token', () => {
+test('Windows does not expose deletion', () => {
   const main = fs.readFileSync(path.join(root, 'platform', 'windows', 'main.js'), 'utf8');
-  assert.match(main, /ipcMain\.handle\('repo:delete'/);
-  assert.match(main, /showMessageBox/);
-  assert.match(main, /if\(!config\(\)\.token\)/);
+  assert.doesNotMatch(main, /repo:delete|deleteTree|registerMaintenance/);
 });
 
 test('GitHub requests bypass stale caches after deletion', () => {

@@ -1,5 +1,7 @@
 'use strict';
 
+const EMPTY_TREE_SHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
 // GitHub contents do not include upload dates. Use the latest commit affecting
 // each path, pinned to the same branch snapshot as the directory listing.
 async function listByRecentCommit(service, remotePath = '') {
@@ -17,6 +19,7 @@ async function listByRecentCommit(service, remotePath = '') {
     // A removed configured root (or an empty repository tree) is an empty disk.
     const commit = await service.request(`${prefix}/git/commits/${head}`);
     let treeSha = commit.tree.sha;
+    if (treeSha === EMPTY_TREE_SHA) return [];
     for (const segment of clean.split('/').filter(Boolean)) {
       const tree = await service.request(`${prefix}/git/trees/${treeSha}`);
       if (tree.truncated) throw error;
@@ -24,6 +27,7 @@ async function listByRecentCommit(service, remotePath = '') {
       if (!entry) return [];
       if (entry.type !== 'tree') throw error;
       treeSha = entry.sha;
+      if (treeSha === EMPTY_TREE_SHA) return [];
     }
     const tree = await service.request(`${prefix}/git/trees/${treeSha}`);
     if (!tree.truncated && !tree.tree.length) return [];
@@ -34,7 +38,7 @@ async function listByRecentCommit(service, remotePath = '') {
   if (service.dateCacheKey !== cacheKey) { service.dateCacheKey = cacheKey; service.dateCache = new Map(); }
   const cache = service.dateCache;
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(4, rows.length) }, async () => {
+  await Promise.all(Array.from({ length: Math.min(8, rows.length) }, async () => {
     while (next < rows.length) {
       const item = rows[next++];
       if (!cache.has(item.path)) {

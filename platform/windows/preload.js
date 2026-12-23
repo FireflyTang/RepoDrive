@@ -2,13 +2,14 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('repoDrive', Object.freeze({
-  clearFiles:(repository)=>ipcRenderer.invoke('repo:clearFiles',repository),
-  clearHistory:(repository)=>ipcRenderer.invoke('repo:clearHistory',repository),
   getSettings:()=>ipcRenderer.invoke('settings:get'),
   saveSettings:(value)=>ipcRenderer.invoke('settings:save',value),
   connect:()=>ipcRenderer.invoke('repo:connect'),
+  listClipboard:()=>ipcRenderer.invoke('clipboard:list'),
+  copyClipboard:(id)=>ipcRenderer.invoke('clipboard:copy',id),
+  sync:()=>ipcRenderer.invoke('repo:sync'),
   list:(remotePath)=>ipcRenderer.invoke('repo:list',remotePath),
+  copyText: (item) => ipcRenderer.invoke('repo:copyText', item),
   download:(item)=>ipcRenderer.invoke('repo:download',item),
-  delete:(item)=>ipcRenderer.invoke('repo:delete',item),
   onProgress:(callback)=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('download:progress',listener);return()=>ipcRenderer.removeListener('download:progress',listener);}
 }));

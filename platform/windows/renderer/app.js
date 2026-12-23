@@ -1,3 +1,16 @@
+async function renderClipboard() {
+  const list = $('clipboardList'); const items = await window.repoDrive.listClipboard(); list.replaceChildren();
+  if (!items.length) { list.textContent = '还没有剪贴板文字'; return; }
+  for (const item of items) {
+    const row = document.createElement('div'); row.className = 'clip-entry';
+    const body = document.createElement('pre'); body.textContent = item.text;
+    const date = document.createElement('small'); date.textContent = new Date(item.createdAt).toLocaleString();
+    const copy = document.createElement('button'); copy.textContent = '复制'; copy.onclick = async () => { try { await window.repoDrive.copyClipboard(item.id); toast('已复制'); } catch(error) { toast(message(error), true); } };
+    row.append(body, date, copy);
+
+    list.append(row);
+  }
+}
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -10,7 +23,7 @@ function size(bytes) { if (!bytes) return '—'; const units = ['B', 'KB', 'MB',
 function joinPath(...parts) { return parts.filter(Boolean).join('/'); }
 
 function icon(kind) {
-  const paths = { folder: 'M3 5.5h6l2 2h10v11H3z', file: 'M6 2.5h8l4 4v15H6z M14 2.5v5h4', download: 'M12 3v12m-4-4 4 4 4-4M5 20h14', trash: 'M4 7h16M9 7V4h6v3m-8 0 1 14h8l1-14', chevron: 'M9 5l6 7-6 7' };
+  const paths = { folder: 'M3 5.5h6l2 2h10v11H3z', file: 'M6 2.5h8l4 4v15H6z M14 2.5v5h4', download: 'M12 3v12m-4-4 4 4 4-4M5 20h14', trash: 'M4 7h16M9 7V4h6v3m-8 0 1 14h8l1-14', copy: 'M8 7h12v14H8z M4 17V3h12', chevron: 'M9 5l6 7-6 7' };
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.classList.add('ui-icon', `icon-${kind}`);
   for (const segment of paths[kind].split(' M')) { const child = document.createElementNS('http://www.w3.org/2000/svg', 'path'); child.setAttribute('d', segment.startsWith('M') ? segment : `M${segment}`); svg.append(child); }
   return svg;
@@ -45,7 +58,7 @@ function appendNodes(parentPath, depth, fragment) {
     const label = document.createElement(item.type === 'dir' ? 'button' : 'span'); label.className = 'tree-label'; label.textContent = item.name; if (item.type === 'dir') label.onclick = () => toggleDirectory(item);
     main.append(toggle, itemIcon, datedLabel(item, label));
     const itemSize = document.createElement('span'); itemSize.textContent = item.type === 'dir' ? '文件夹' : size(item.size);
-    const actions = document.createElement('span'); actions.className = 'actions'; actions.append(actionButton('download', '下载', () => download(item)), actionButton('trash', '删除', () => remove(item), true));
+    const actions = document.createElement('span'); actions.className = 'actions'; actions.append(actionButton('download', '下载', () => download(item)));
     row.append(main, itemSize, actions); fragment.append(row);
     if (item.type === 'dir' && state.expanded.has(item.uiPath)) {
       if (state.loading.has(item.uiPath)) { const loading = document.createElement('div'); loading.className = 'tree-loading'; loading.style.setProperty('--depth', depth + 1); loading.textContent = '正在读取…'; fragment.append(loading); }
@@ -60,23 +73,30 @@ function renderTree() {
   if (state.connected && !rootItems.length && !state.loading.has('')) { const empty = document.createElement('div'); empty.className = 'empty tree-empty'; empty.textContent = '这个文件盘是空的'; $('list').append(empty); }
 }
 
-async function refreshTree() {
-  const expanded = [...state.expanded].sort((a, b) => a.split('/').length - b.split('/').length); state.tree.clear();
-  try { await loadDirectory(''); for (const remotePath of expanded) { try { await loadDirectory(remotePath); } catch { state.expanded.delete(remotePath); } } connected(true); renderTree(); }
-  catch (error) { connected(false); state.tree.clear(); renderTree(); toast(message(error), true); }
+async function refreshTree(skipSync = false) {
+  const expanded = [...state.expanded].sort((a,b) => a.split('/').length-b.split('/').length);
+  const previous = new Map(state.tree);
+  $('syncStatus').textContent = skipSync ? '' : '正在同步…';
+  try {
+    if (!skipSync) await window.repoDrive.sync();
+    await renderClipboard(); state.tree.clear(); await loadDirectory('');
+    await Promise.all(expanded.map(async p => { try { await loadDirectory(p); } catch { state.expanded.delete(p); } }));
+    connected(true); renderTree(); $('syncStatus').textContent = '已同步';
+  } catch (error) {
+    state.tree = previous; renderTree(); $('syncStatus').textContent = '同步失败'; toast(message(error), true);
+  }
 }
 
 async function download(item) { try { $('progress').classList.remove('hidden'); const result = await window.repoDrive.download({ ...item, path: item.uiPath }); if (!result.canceled) toast('下载完成，已在文件管理器中显示'); } catch (error) { toast(message(error), true); } finally { $('progress').classList.add('hidden'); } }
-async function remove(item) { try { const result = await window.repoDrive.delete({ ...item, path: item.uiPath }); if (!result.canceled) { for (const expandedPath of [...state.expanded]) if (expandedPath === item.uiPath || expandedPath.startsWith(`${item.uiPath}/`)) state.expanded.delete(expandedPath); toast(`删除完成，共删除 ${result.deleted} 个文件`); await refreshTree(); } } catch (error) { toast(message(error), true); } finally { $('progress').classList.add('hidden'); } }
 
 async function init() {
   const saved = await window.repoDrive.getSettings(); state.settings = saved; for (const id of ['repository', 'branch', 'rootPath', 'proxy']) $(id).value = saved[id] || '';
   $('clearRow').classList.toggle('hidden', !saved.hasToken); connected(false);
-  if (saved.repository) { try { const repo = await window.repoDrive.connect(); connected(true, repo.fullName); await refreshTree(); } catch (error) { toast(message(error), true); view('settings'); } }
+  if (saved.repository) { try { await renderClipboard(); await loadDirectory(''); connected(true); renderTree(); $('syncStatus').textContent = '正在同步…'; } catch {} try { const repo = await window.repoDrive.connect(); connected(true, repo.fullName); await refreshTree(true); } catch (error) { $('syncStatus').textContent = '同步失败'; toast(message(error), true); if (!state.tree.has('')) view('settings'); } }
 }
 
-$('filesNav').onclick = () => view('files'); $('settingsNav').onclick = () => view('settings'); $('setup').onclick = () => view('settings'); $('refresh').onclick = refreshTree;
-window.repoDrive.onProgress((value) => { $('progress').classList.remove('hidden'); $('progressLabel').textContent = value.kind === 'delete' ? '正在删除' : '正在下载'; $('progressPath').textContent = value.current || ''; });
+$('filesNav').onclick = () => view('files'); $('settingsNav').onclick = () => view('settings'); $('setup').onclick = () => view('settings'); $('refresh').onclick = () => refreshTree();
+window.repoDrive.onProgress((value) => { $('progress').classList.remove('hidden'); $('progressLabel').textContent = '正在下载'; $('progressPath').textContent = value.current || ''; });
 $('form').onsubmit = async (event) => { event.preventDefault(); $('status').textContent = '正在测试…'; try { const result = await window.repoDrive.saveSettings({ repository: $('repository').value, branch: $('branch').value, rootPath: $('rootPath').value, proxy: $('proxy').value, token: $('token').value, clearToken: $('clearToken').checked }); state.settings = result.settings; state.expanded.clear(); connected(true, result.repo.fullName); $('status').textContent = '连接成功'; view('files'); await refreshTree(); } catch (error) { $('status').textContent = '连接失败'; toast(message(error), true); } };
 
 init().catch((error) => toast(message(error), true));

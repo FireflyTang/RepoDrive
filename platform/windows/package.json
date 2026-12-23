@@ -1,7 +1,7 @@
 {
   "name": "repo-drive-windows",
-  "version": "0.8.0",
-  "description": "GitHub repository browser, downloader, and deleter for Windows, with no upload capability.",
+  "version": "0.9.0",
+  "description": "GitHub repository browser and downloader for Windows, with no upload capability.",
   "main": "main.js",
   "author": "RepoDrive contributors",
   "license": "MIT",
@@ -15,14 +15,16 @@
     },
     "files": [
       "main.js",
+      "local-repository.js",
       "preload.js",
       "github-read-service.js",
       "settings-store.js",
       "validation.js",
       "renderer/**/*",
+      "!renderer/maintenance.js",
+      "!renderer/delete-actions.css",
       "repodrive.config.json",
       "file-history.js",
-      "repository-maintenance.js",
       "windows-request-policy.js"
     ],
     "win": {

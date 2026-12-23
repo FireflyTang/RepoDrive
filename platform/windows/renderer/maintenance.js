@@ -37,7 +37,7 @@
       if ('selectedPath' in state) { state.selectedPath = ''; renderLocation(); }
       await refreshTree();
       notify(operation.reset ? '历史已清除，当前文件保持不变' : result.unchanged ? '文件盘已经为空' : '文件已清空，旧历史仍保留');
-    } catch (error) { notify(String(error.message).replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, ''), true); }
+    } catch (error) { notify(String(error.message).replace(/^Error invoking remote method '[^']+':\s*(?:[A-Za-z]*Error:\s*)?/, ''), true); }
     finally { setBusy(false); }
   };
 })();
