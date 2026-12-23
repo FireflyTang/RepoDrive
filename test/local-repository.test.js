@@ -50,6 +50,37 @@ test('failed push preserves commit until retry', async t => {
  await assert.rejects(repo.sync(),/未推送/);assert.equal((await repo.readFile('new')).toString(),'unsynced');
  await fs.rm(hook);await repo.retryPush();await repo.sync();assert.equal(execFileSync('git',['--git-dir',remote,'show','main:new'],{encoding:'utf8'}),'unsynced');
 });
+test('retry incorporates remote changes while preserving a previously failed clipboard commit', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-retry-diverged-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');await fs.writeFile(path.join(source,'a'),'one');git(source,'add','.');git(source,'commit','-m','initial');
+ const remote=path.join(tmp,'remote.git');execFileSync('git',['clone','--bare',source,remote],{stdio:'ignore'});
+ const hook=path.join(remote,'hooks','pre-receive');await fs.writeFile(hook,'#!/bin/sh\nexit 1\n',{mode:0o755});
+ const repo=new LocalRepository(path.join(tmp,'work'),{remote,branch:'main'});
+ await assert.rejects(repo.commitChanges([{path:'clipboard',bytes:Buffer.from('unsynced')}],'clipboard'),/Git 操作失败/);
+ await fs.rm(hook);await fs.writeFile(path.join(source,'other'),'remote');git(source,'add','.');git(source,'commit','-m','remote');git(source,'push',remote,'main');
+ await repo.retryPush();await repo.sync();
+ assert.equal(execFileSync('git',['--git-dir',remote,'show','main:clipboard'],{encoding:'utf8'}),'unsynced');
+ assert.equal(execFileSync('git',['--git-dir',remote,'show','main:other'],{encoding:'utf8'}),'remote');
+});
+test('retry can push the first commit after a failure on an empty remote', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-retry-empty-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const remote=path.join(tmp,'remote.git');execFileSync('git',['init','--bare',remote],{stdio:'ignore'});
+ const hook=path.join(remote,'hooks','pre-receive');await fs.writeFile(hook,'#!/bin/sh\nexit 1\n',{mode:0o755});
+ const repo=new LocalRepository(path.join(tmp,'work'),{remote,branch:'main'});
+ await assert.rejects(repo.commitChanges([{path:'clipboard',bytes:Buffer.from('first')}],'first'),/Git 操作失败/);
+ await fs.rm(hook);await repo.retryPush();
+ assert.equal(execFileSync('git',['--git-dir',remote,'show','main:clipboard'],{encoding:'utf8'}),'first');
+});
+test('retry leaves the original commit intact when remote changes conflict', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-retry-conflict-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');await fs.writeFile(path.join(source,'a'),'one');git(source,'add','.');git(source,'commit','-m','initial');
+ const remote=path.join(tmp,'remote.git');execFileSync('git',['clone','--bare',source,remote],{stdio:'ignore'});
+ const hook=path.join(remote,'hooks','pre-receive');await fs.writeFile(hook,'#!/bin/sh\nexit 1\n',{mode:0o755});
+ const repo=new LocalRepository(path.join(tmp,'work'),{remote,branch:'main'});
+ await assert.rejects(repo.commitChanges([{path:'a',bytes:Buffer.from('local')}],'local'),/Git 操作失败/);
+ const before=git(repo.directory,'rev-parse','HEAD').trim();await fs.rm(hook);await fs.writeFile(path.join(source,'a'),'remote');git(source,'add','.');git(source,'commit','-m','remote');git(source,'push',remote,'main');
+ await assert.rejects(repo.retryPush(),/已保留本地提交/);assert.equal(git(repo.directory,'rev-parse','HEAD').trim(),before);assert.equal((await repo.readFile('a')).toString(),'local');
+});
 test('empty remote can be browsed and receives its first commit', async t => {
  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-empty-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
  const remote=path.join(tmp,'empty.git');execFileSync('git',['init','--bare',remote],{stdio:'ignore'});

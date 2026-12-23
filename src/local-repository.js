@@ -175,6 +175,24 @@ class LocalRepository {
     const head = (await this.git(['rev-parse', 'HEAD'])).trim();
     const prior = (await fs.readFile(path.join(this.directory, '.git', 'repodrive-synced'), 'utf8')).trim();
     if (head === prior) throw new Error('没有等待推送的提交。');
+    try {
+      await this.git(['fetch', '--no-tags', 'origin', `refs/heads/${this.branch}`], { network: true });
+    } catch (error) {
+      if (prior !== 'EMPTY') throw error;
+      const refs = await this.git(['ls-remote', '--heads', 'origin', `refs/heads/${this.branch}`], { network: true });
+      if (refs.trim()) throw error;
+      await this.pushUnlocked();
+      return;
+    }
+    const fetched = (await this.git(['rev-parse', 'FETCH_HEAD'])).trim();
+    if (fetched !== prior) {
+      try {
+        await this.git(['-c', 'user.name=RepoDrive', '-c', 'user.email=repodrive@localhost', '-c', 'core.hooksPath=/dev/null', 'rebase', '--onto', fetched, ...(prior === 'EMPTY' ? ['--root'] : [prior])]);
+      } catch (error) {
+        await this.git(['rebase', '--abort']).catch(() => {});
+        throw new Error(`无法合并远端更新，已保留本地提交：${error.message}`);
+      }
+    }
     await this.pushUnlocked();
   }); }
 } 
