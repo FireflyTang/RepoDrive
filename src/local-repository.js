@@ -104,8 +104,36 @@ class LocalRepository {
       const name = match[5];
       if (!clean && name === '.repodrive') continue;
       const itemPath = [clean, name].filter(Boolean).join('/');
-      const date = (await this.git(['log', '-1', '--format=%cI', '--', itemPath])).trim();
-      rows.push({ name, path: itemPath, type: match[2] === 'tree' ? 'dir' : 'file', size: match[4] === '-' ? 0 : Number(match[4]), sha: match[3], updatedAt: date || null });
+      rows.push({ name, path: itemPath, type: match[2] === 'tree' ? 'dir' : 'file', size: match[4] === '-' ? 0 : Number(match[4]), sha: match[3], updatedAt: null });
+    }
+    if (rows.length) {
+      // One bounded history walk supplies the latest change for most entries.
+      // Fall back to per-path history for entries older than the window.
+      const byName = new Map(rows.map(row => [row.name, row]));
+      let history = '';
+      try { history = await this.git(['log', '-256', '--format=%x00%cI %P%x00', '--name-only', '-z', '--no-renames', '--', clean || '.']); } catch { /* use per-path lookup */ }
+      const parts = history.split('\0'); let date = null; let firstPath = false;
+      for (let i = 0; i < parts.length; i++) {
+        if (!parts[i] && /^\d{4}-\d\d-\d\dT/.test(parts[i + 1] || '') && parts[i + 2] === '') {
+          const [timestamp, ...parents] = parts[++i].split(' ').filter(Boolean);
+          // Per-path Git history simplifies merges differently from a directory walk.
+          // Resolve remaining entries individually rather than misreporting their dates.
+          if (parents.length > 1) break;
+          date = timestamp; i++; firstPath = true; continue;
+        }
+        let changed = parts[i];
+        if (firstPath && changed.startsWith('\n')) changed = changed.slice(1);
+        if (!changed) continue;
+        firstPath = false;
+        const prefix = clean ? `${clean}/` : '';
+        if (!date || !changed.startsWith(prefix)) continue;
+        const row = byName.get(changed.slice(prefix.length).split('/')[0]);
+        if (row && !row.updatedAt) row.updatedAt = date;
+      }
+      for (const row of rows) if (!row.updatedAt) {
+        const last = (await this.git(['log', '-1', '--format=%cI', '--', row.path])).trim();
+        row.updatedAt = last || null;
+      }
     }
     return rows.sort((a,b) => (Date.parse(b.updatedAt)||0) - (Date.parse(a.updatedAt)||0) || a.name.localeCompare(b.name));
   }

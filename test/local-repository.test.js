@@ -115,3 +115,22 @@ test('Finder metadata does not block sync but other untracked files do', async t
   const repo=new Repository(path.join(tmp,Repository===LocalRepository?'write':'read'),{remote:source,branch:'main'});await repo.sync();await fs.mkdir(path.join(repo.directory,'folder'));await fs.writeFile(path.join(repo.directory,'folder','.DS_Store'),'metadata');await repo.sync();await fs.writeFile(path.join(repo.directory,'folder','other'),'data');await assert.rejects(repo.sync(),/未同步/);
  }
 });
+
+test('directory listing batches timestamps and preserves Git order on both platforms', async t => {
+ const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'repodrive-list-dates-'));t.after(()=>fs.rm(tmp,{recursive:true,force:true}));
+ const source=path.join(tmp,'source');await fs.mkdir(source);git(source,'init','-b','main');git(source,'config','user.name','Test');git(source,'config','user.email','test@example.invalid');
+ await fs.mkdir(path.join(source,'nested'));for(let i=0;i<30;i++)await fs.writeFile(path.join(source,`file ${i}`),'x');
+ await fs.writeFile(path.join(source,'nested','line\nbreak'),'old');git(source,'add','.');
+ execFileSync('git',['-C',source,'commit','-m','initial'],{stdio:'ignore',env:{...process.env,GIT_COMMITTER_DATE:'2024-01-01T00:00:00Z'}});
+ await fs.writeFile(path.join(source,'nested','line\nbreak'),'new');await fs.writeFile(path.join(source,'file 1'),'new');git(source,'add','.');
+ execFileSync('git',['-C',source,'commit','-m','update'],{stdio:'ignore',env:{...process.env,GIT_COMMITTER_DATE:'2025-01-01T00:00:00Z'}});
+ for(const Repository of [LocalRepository,require('../platform/windows/local-repository').LocalRepository]) {
+  const repo=new Repository(path.join(tmp,Repository===LocalRepository?'mac':'windows'),{remote:source,branch:'main'});await repo.sync();
+  const calls=[];const original=repo.git.bind(repo);repo.git=async (args,options)=>{calls.push(args);return original(args,options);};
+  for(const directory of ['', 'nested']) {
+   const items=await repo.list(directory);
+   for(const item of items) assert.equal(item.updatedAt,git(repo.directory,'log','-1','--format=%cI','--',item.path).trim());
+  }
+  assert.equal(calls.filter(args=>args[0]==='log'&&args[1]==='-1').length,0);
+ }
+});

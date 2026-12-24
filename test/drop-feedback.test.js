@@ -21,8 +21,8 @@ contextBridge.exposeInMainWorld('repoDrive',{
  info:()=>Promise.resolve({canUpload:true,platform:'linux'}),
  getSettings:()=>Promise.resolve({repository:'offline/files',branch:'main'}),
  connect:()=>Promise.resolve({fullName:'offline/files'}),
- sync:()=>Promise.resolve(), listClipboard:()=>Promise.resolve([]), retryPush:()=>Promise.resolve(),
- list:()=>ipcRenderer.invoke('list'),
+ sync:()=>ipcRenderer.invoke('sync'), listClipboard:()=>Promise.resolve([]), retryPush:()=>Promise.resolve(),
+ list:p=>ipcRenderer.invoke('list',p),
  uploadDropped:p=>ipcRenderer.invoke('upload','drop',p),
  uploadFiles:p=>ipcRenderer.invoke('upload','files',p),
  uploadDirectory:p=>ipcRenderer.invoke('upload','directory',p),
@@ -34,8 +34,9 @@ contextBridge.exposeInMainWorld('repoDrive',{
 });`);
   await fs.writeFile(entry, `const {app,BrowserWindow,ipcMain,session}=require('electron');
 app.setPath('userData',${JSON.stringify(path.join(work, 'profile'))});
-global.control={calls:[],holdList:false,cancels:0};
-ipcMain.handle('list',()=>{if(global.control.listError) throw Error('offline refresh failure');return global.control.holdList?new Promise(r=>global.control.releaseList=()=>r([])):[];});
+global.control={calls:[],holdList:false,cancels:0,listCalls:0,syncCalls:0};
+ipcMain.handle('sync',()=>{global.control.syncCalls++;});
+ipcMain.handle('list',(_,p)=>{global.control.listCalls++;global.control.listPaths?.push(p);if(global.control.listError) throw Error('offline refresh failure');return global.control.holdList?new Promise(r=>global.control.releaseList=()=>r([])):(global.control.directories?.[p]||[]);});
 ipcMain.handle('upload',(_,kind,payload)=>{global.control.calls.push({kind,payload});return new Promise((resolve,reject)=>{global.control.resolve=resolve;global.control.reject=reject;});});
 ipcMain.handle('cancel',()=>{global.control.cancels++;return {canceled:true};});
 ipcMain.handle('save',()=>{throw Error('Settings must not be saved while uploading');});
@@ -150,6 +151,40 @@ app.whenReady().then(()=>{session.defaultSession.webRequest.onBeforeRequest({url
       assert.doesNotMatch(await status(), /可能/);
       assert.equal(await page.locator('#saveButton').isDisabled(),false);
     });
+    await t.test('clipboard submission defers file tree reload until the file view opens', async () => {
+      await page.locator('#clipboardNav').click();
+      const before=await app.evaluate(()=>global.control.listCalls);
+      const syncBefore=await app.evaluate(()=>global.control.syncCalls);
+      await page.locator('#clipboardRefreshButton').click();
+      await page.waitForFunction(()=>state.filesStale && document.querySelector('#syncStatus').textContent==='已同步');
+      assert.equal(await app.evaluate(()=>global.control.syncCalls),syncBefore+1);
+      assert.equal(await app.evaluate(()=>global.control.listCalls),before);
+      await page.locator('#clipboardPasteButton').click(); await settle(); await idle();
+      assert.equal(await app.evaluate(()=>global.control.listCalls),before);
+      assert.equal(await page.evaluate(()=>state.filesStale),true);
+      await page.locator('#filesNav').click();
+      await page.waitForFunction(()=>!state.filesStale);
+      assert.ok(await app.evaluate(()=>global.control.listCalls)>before);
+    });
+    await t.test('successful retry does not fetch a second time during UI refresh', async () => {
+      const before=await app.evaluate(()=>global.control.syncCalls);
+      await page.evaluate(()=>document.querySelector('#retryPushButton').classList.remove('hidden'));
+      await page.locator('#retryPushButton').click();
+      await page.waitForFunction(()=>document.querySelector('#retryPushButton').classList.contains('hidden'));
+      await page.waitForFunction(()=>document.querySelector('#syncStatus').textContent==='已同步');
+      assert.equal(await app.evaluate(()=>global.control.syncCalls),before);
+    });
+    await t.test('refresh reloads changed expanded folders and retains unchanged ones', async () => {
+      const unchanged={name:'same',type:'dir',sha:'a',updatedAt:'2025-01-01T00:00:00Z'};
+      const changed={name:'changed',type:'dir',sha:'new',updatedAt:'2025-01-02T00:00:00Z'};
+      await app.evaluate((_, dirs)=>{global.control.listPaths=[];global.control.directories={'':dirs,changed:[{name:'new.txt',type:'file',sha:'f'}]};},[unchanged,changed]);
+      await page.evaluate(({unchanged,changed})=>{state.tree=new Map([['',[{...unchanged,uiPath:'same'},{...changed,sha:'old',uiPath:'changed'}]],['same',[{name:'kept.txt',type:'file',uiPath:'same/kept.txt'}]],['changed',[]]]);state.expanded=new Set(['same','changed']);},{unchanged,changed});
+      await page.evaluate(()=>refreshTree(true,true));
+      assert.deepEqual(await app.evaluate(()=>global.control.listPaths),['','changed']);
+      assert.equal(await page.locator('.tree-label').filter({hasText:'kept.txt'}).count(),1);
+      assert.equal(await page.locator('.tree-label').filter({hasText:'new.txt'}).count(),1);
+      await app.evaluate(()=>{global.control.directories=null;});
+    });
     await t.test('confirmed upload stays confirmed if refresh fails after stopping', async () => {
       await page.locator('#uploadButton').click();
       await page.locator('#stopUploadButton').click();
@@ -167,8 +202,8 @@ test('Windows read-only layout keeps icons bounded and shows three clipboard car
   const { _electron } = require(process.env.PLAYWRIGHT_CORE_PATH || 'playwright-core');
   const root = path.resolve(__dirname, '..'); await fs.mkdir(work, {recursive:true});
   const preload = path.join(work, 'windows-preload.cjs'); const entry = path.join(work, 'windows-entry.cjs');
-  await fs.writeFile(preload, `const {contextBridge}=require('electron');
-contextBridge.exposeInMainWorld('repoDrive',{getSettings:()=>Promise.resolve({repository:'offline/files',branch:'main'}),connect:()=>Promise.resolve({fullName:'offline/files'}),sync:()=>Promise.resolve(),list:()=>Promise.resolve([{name:'A long filename that should remain readable.txt',path:'A long filename that should remain readable.txt',type:'file',size:7}]),listClipboard:()=>Promise.resolve(Array.from({length:4},(_,i)=>({id:String(i),text:'Example '+i,createdAt:'2026-01-01T00:00:00Z'}))),copyClipboard:()=>Promise.resolve(),onProgress:()=>{}});`);
+  await fs.writeFile(preload, `const {contextBridge}=require('electron'); let listCount=0;
+contextBridge.exposeInMainWorld('repoDrive',{getSettings:()=>Promise.resolve({repository:'offline/files',branch:'main'}),connect:()=>Promise.resolve({fullName:'offline/files'}),sync:()=>Promise.resolve(),list:()=>{listCount++;return Promise.resolve([{name:'A long filename that should remain readable.txt',path:'A long filename that should remain readable.txt',type:'file',size:7}]);},getListCount:()=>listCount,listClipboard:()=>Promise.resolve(Array.from({length:4},(_,i)=>({id:String(i),text:'Example '+i,createdAt:'2026-01-01T00:00:00Z'}))),copyClipboard:()=>Promise.resolve(),onProgress:()=>{}});`);
   await fs.writeFile(entry, `const {app,BrowserWindow}=require('electron');app.setPath('userData',${JSON.stringify(path.join(work,'windows-profile'))});app.whenReady().then(()=>{global.win=new BrowserWindow({width:900,height:600,webPreferences:{preload:${JSON.stringify(preload)},contextIsolation:true}});win.loadFile(${JSON.stringify(path.join(root,'platform/windows/renderer/index.html'))});});`);
   const app = await _electron.launch({executablePath:process.env.ELECTRON_PATH || require('electron'),args:[entry]});
   try {
@@ -177,7 +212,11 @@ contextBridge.exposeInMainWorld('repoDrive',{getSettings:()=>Promise.resolve({re
     assert.equal(await page.evaluate(() => document.querySelector('.clip-toggle').closest('.section-heading') !== null), true);
     assert.equal(await page.evaluate(() => document.querySelector('#syncStatus').closest('.repo-heading') !== null), true);
     await page.locator('.clip-toggle').click(); await page.waitForFunction(()=>document.querySelectorAll('.clip-entry').length===4);
+    const before=await page.evaluate(()=>window.repoDrive.getListCount());
+    await page.locator('#clipboardRefresh').click();await page.waitForFunction(()=>state.filesStale);
+    assert.equal(await page.evaluate(()=>window.repoDrive.getListCount()),before);
     await page.locator('#filesNav').click(); await page.waitForSelector('.tree-kind');
+    await page.waitForFunction(()=>!state.filesStale);assert.ok(await page.evaluate(()=>window.repoDrive.getListCount())>before);
     const size=await page.locator('.tree-kind').boundingBox(); assert.ok(size.width<=30 && size.height<=30,'file icon must not fill the page');
     assert.equal(await page.evaluate(()=>{const main=document.querySelector('main');return main.scrollWidth<=main.clientWidth+1;}),true);
     assert.equal(await page.getByRole('button',{name:'删除'}).count(),0);

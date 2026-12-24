@@ -36,7 +36,7 @@ async function renderClipboard() {
     const copy = document.createElement('button'); copy.textContent = '复制'; copy.onclick = async () => { try { await window.repoDrive.copyClipboard(item.id); showToast('已复制'); } catch(error) { showToast(errorMessage(error), true); } };
     row.append(header, body); actions.append(copy);
     if (item.kind !== 'image') { const read = document.createElement('button'); read.textContent = '查看全文'; read.onclick = () => openClipboardText(item.text); actions.append(read); }
-    if (item.kind === 'image') { const reveal = document.createElement('button'); reveal.textContent = '显示文件'; reveal.title = '在 Finder 中显示'; reveal.onclick = async () => { try { await window.repoDrive.showClipboardImage(item.id); } catch(error) { showToast(errorMessage(error), true); } }; actions.append(reveal); } const remove = document.createElement('button'); remove.textContent = '删除'; remove.onclick = async () => { try { const result = await window.repoDrive.deleteClipboard(item.id); if (!result.canceled) await refreshTree(true); } catch (error) { showToast(errorMessage(error), true); } }; actions.append(remove);
+    if (item.kind === 'image') { const reveal = document.createElement('button'); reveal.textContent = '显示文件'; reveal.title = '在 Finder 中显示'; reveal.onclick = async () => { try { await window.repoDrive.showClipboardImage(item.id); } catch(error) { showToast(errorMessage(error), true); } }; actions.append(reveal); } const remove = document.createElement('button'); remove.textContent = '删除'; remove.onclick = async () => { try { const result = await window.repoDrive.deleteClipboard(item.id); if (!result.canceled) await refreshAfterClipboard(); } catch (error) { showToast(errorMessage(error), true); } }; actions.append(remove);
     row.append(actions); list.append(row);
   }
   if (items.length > 3) { const toggle = document.createElement('button'); toggle.className = 'clip-toggle'; toggle.textContent = clipboardShowAll ? '收起' : `查看全部（${items.length}）`; toggle.onclick = () => { clipboardShowAll = !clipboardShowAll; renderClipboard().catch(error => showToast(errorMessage(error), true)); }; $('clipboardToggle').append(toggle); }
@@ -44,7 +44,7 @@ async function renderClipboard() {
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const state = { selectedPath: '', connected: false, canUpload: false, uploading: false, stopping: false, refreshingUpload: false, settings: null, tree: new Map(), expanded: new Set(), loading: new Set(), selectedItems: new Map() };
+const state = { selectedPath: '', connected: false, canUpload: false, uploading: false, stopping: false, refreshingUpload: false, filesStale: false, settings: null, tree: new Map(), expanded: new Set(), loading: new Set(), selectedItems: new Map() };
 let toastTimer;
 let renameTarget = null;
 let dragDepth = 0;
@@ -158,10 +158,40 @@ async function refreshTree(skipSync = false, rethrow = false) {
   try {
     if (!skipSync) await window.repoDrive.sync();
     await renderClipboard(); state.tree.clear(); await loadDirectory('');
-    await Promise.all(expanded.map(async p => { try { await loadDirectory(p); } catch { state.expanded.delete(p); } }));
-    setConnected(true); renderTree(); $('syncStatus').textContent = '已同步';
+    for (const p of expanded) {
+      const parent = p.split('/').slice(0, -1).join('/');
+      const item = (state.tree.get(parent) || []).find(entry => entry.uiPath === p && entry.type === 'dir');
+      if (!item) { state.expanded.delete(p); continue; }
+      const oldItem = (previous.get(parent) || []).find(entry => entry.uiPath === p);
+      if (previous.has(p) && item.sha && oldItem && oldItem.sha === item.sha && oldItem.updatedAt === item.updatedAt) state.tree.set(p, previous.get(p));
+      else { try { await loadDirectory(p); } catch { state.expanded.delete(p); } }
+    }
+    state.filesStale = false; setConnected(true); renderTree(); $('syncStatus').textContent = '已同步';
   } catch (error) {
     state.tree = previous; renderTree(); $('syncStatus').textContent = '同步失败'; if (/未推送/.test(errorMessage(error))) $('retryPushButton').classList.remove('hidden'); showToast(errorMessage(error), true); if (rethrow) throw error;
+  }
+}
+
+async function refreshAfterClipboard() {
+  // The pre-write fetch can also bring changes made on another device.
+  // Refresh the visible clipboard now and reload the file tree when opened.
+  state.filesStale = true;
+  if (!$('filesView').classList.contains('hidden')) return refreshTree(true, true);
+  await renderClipboard();
+  $('syncStatus').textContent = '已同步';
+}
+
+async function refreshClipboard() {
+  $('syncStatus').textContent = '正在同步…';
+  try {
+    await window.repoDrive.sync();
+    state.filesStale = true;
+    await renderClipboard();
+    setConnected(true); $('syncStatus').textContent = '已同步';
+  } catch (error) {
+    $('syncStatus').textContent = '同步失败';
+    if (/未推送/.test(errorMessage(error))) $('retryPushButton').classList.remove('hidden');
+    showToast(errorMessage(error), true);
   }
 }
 
@@ -276,7 +306,7 @@ function canStartUpload() {
   return true;
 }
 
-async function runUpload(operation, success) {
+async function runUpload(operation, success, clipboardOnly = false) {
   if (!canStartUpload()) return;
   state.uploading = true; state.stopping = false; state.refreshingUpload = false; updateUploadControls();
   uploadFeedback('正在准备 / 扫描文件，请稍候…');
@@ -293,7 +323,7 @@ async function runUpload(operation, success) {
     $('progressTrack').setAttribute('aria-valuetext', '正在刷新目录');
     $('transferBanner').classList.add('indeterminate');
     $('progressTrack').removeAttribute('aria-valuenow');
-    await refreshTree(true, true);
+    if (clipboardOnly) await refreshAfterClipboard(); else await refreshTree(true, true);
     uploadFeedback(state.stopping ? '上传已完成；停止请求到达时提交已生效。' : success(result));
   } catch (error) {
     const message = errorMessage(error);
@@ -329,8 +359,8 @@ async function init() {
   if (saved.repository) { try { await renderClipboard(); await loadDirectory(''); setConnected(true); renderTree(); $('syncStatus').textContent = '正在同步…'; } catch {} try { const repo = await window.repoDrive.connect(); setConnected(true, repo.fullName); await refreshTree(true); } catch (error) { $('syncStatus').textContent = '同步失败'; if (/未推送/.test(errorMessage(error))) $('retryPushButton').classList.remove('hidden'); showToast(errorMessage(error), true); if (!state.tree.has('')) showView('settings'); } }
 }
 
-$('retryPushButton').onclick = async () => { try { await window.repoDrive.retryPush(); $('retryPushButton').classList.add('hidden'); uploadFeedback('推送完成'); await refreshTree(); } catch (error) { showToast(errorMessage(error), true); } };
-$('clipboardSetupButton').onclick = () => showView('settings'); $('clipboardNav').onclick = () => showView('clipboard'); $('clipboardRefreshButton').onclick = () => refreshTree(); $('clipboardPasteButton').onclick = () => pasteClipboard(); $('filesNav').onclick = () => showView('files'); $('settingsNav').onclick = () => showView('settings'); $('setupButton').onclick = () => showView('settings'); $('refreshButton').onclick = () => refreshTree();
+$('retryPushButton').onclick = async () => { try { await window.repoDrive.retryPush(); $('retryPushButton').classList.add('hidden'); uploadFeedback('推送完成'); await refreshTree(true); } catch (error) { showToast(errorMessage(error), true); } };
+$('clipboardSetupButton').onclick = () => showView('settings'); $('clipboardNav').onclick = () => showView('clipboard'); $('clipboardRefreshButton').onclick = () => refreshClipboard(); $('clipboardPasteButton').onclick = () => pasteClipboard(); $('filesNav').onclick = () => { showView('files'); if (state.filesStale) refreshTree(true); }; $('settingsNav').onclick = () => showView('settings'); $('setupButton').onclick = () => showView('settings'); $('refreshButton').onclick = () => refreshTree();
 async function upload(kind) {
   const method = kind === 'directory' ? 'uploadDirectory' : 'uploadFiles';
   await runUpload(() => window.repoDrive[method](state.selectedPath), (result) => kind === 'directory' ? `目录 ${result.directory} 上传完成，共 ${result.uploaded.length} 个文件` : `已上传 ${result.uploaded.length} 个文件`);
@@ -341,7 +371,7 @@ $('batchDeleteButton').onclick = removeSelected;
 
 async function pasteClipboard() {
   const destination = state.selectedPath;
-  await runUpload(() => window.repoDrive.uploadClipboard(destination), (result) => result.kind === '文字' ? '剪贴板文字已同步' : '剪贴板图片已同步');
+  await runUpload(() => window.repoDrive.uploadClipboard(destination), (result) => result.kind === '文字' ? '剪贴板文字已同步' : '剪贴板图片已同步', true);
 }
 $('pasteButton').onclick = pasteClipboard;
 document.addEventListener('paste', (event) => {

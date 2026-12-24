@@ -44,7 +44,7 @@ async function renderClipboard() {
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const state = { connected: false, settings: null, tree: new Map(), expanded: new Set(), loading: new Set() };
+const state = { connected: false, filesStale: false, settings: null, tree: new Map(), expanded: new Set(), loading: new Set() };
 let timer;
 
 function message(error) { return String(error?.message || error || '操作失败').replace(/^Error invoking remote method '[^']+':\s*(?:[A-Za-z]*Error:\s*)?/, ''); }
@@ -110,11 +110,28 @@ async function refreshTree(skipSync = false) {
   try {
     if (!skipSync) await window.repoDrive.sync();
     await renderClipboard(); state.tree.clear(); await loadDirectory('');
-    await Promise.all(expanded.map(async p => { try { await loadDirectory(p); } catch { state.expanded.delete(p); } }));
-    connected(true); renderTree(); $('syncStatus').textContent = '已同步';
+    for (const p of expanded) {
+      const parent = p.split('/').slice(0, -1).join('/');
+      const item = (state.tree.get(parent) || []).find(entry => entry.uiPath === p && entry.type === 'dir');
+      if (!item) { state.expanded.delete(p); continue; }
+      const oldItem = (previous.get(parent) || []).find(entry => entry.uiPath === p);
+      if (previous.has(p) && item.sha && oldItem && oldItem.sha === item.sha && oldItem.updatedAt === item.updatedAt) state.tree.set(p, previous.get(p));
+      else { try { await loadDirectory(p); } catch { state.expanded.delete(p); } }
+    }
+    state.filesStale = false; connected(true); renderTree(); $('syncStatus').textContent = '已同步';
   } catch (error) {
     state.tree = previous; renderTree(); $('syncStatus').textContent = '同步失败'; toast(message(error), true);
   }
+}
+
+async function refreshClipboard() {
+  $('syncStatus').textContent = '正在同步…';
+  try {
+    await window.repoDrive.sync();
+    state.filesStale = true;
+    await renderClipboard();
+    connected(true); $('syncStatus').textContent = '已同步';
+  } catch (error) { $('syncStatus').textContent = '同步失败'; toast(message(error), true); }
 }
 
 async function download(item) { try { $('progress').classList.remove('hidden'); const result = await window.repoDrive.download({ ...item, path: item.uiPath }); if (!result.canceled) toast('下载完成，已在文件管理器中显示'); } catch (error) { toast(message(error), true); } finally { $('progress').classList.add('hidden'); } }
@@ -125,7 +142,7 @@ async function init() {
   if (saved.repository) { try { await renderClipboard(); await loadDirectory(''); connected(true); renderTree(); $('syncStatus').textContent = '正在同步…'; } catch {} try { const repo = await window.repoDrive.connect(); connected(true, repo.fullName); await refreshTree(true); } catch (error) { $('syncStatus').textContent = '同步失败'; toast(message(error), true); if (!state.tree.has('')) view('settings'); } }
 }
 
-$('clipboardSetupButton').onclick = () => view('settings'); $('clipboardNav').onclick = () => view('clipboard'); $('clipboardRefresh').onclick = () => refreshTree(); $('filesNav').onclick = () => view('files'); $('settingsNav').onclick = () => view('settings'); $('setup').onclick = () => view('settings'); $('refresh').onclick = () => refreshTree();
+$('clipboardSetupButton').onclick = () => view('settings'); $('clipboardNav').onclick = () => view('clipboard'); $('clipboardRefresh').onclick = () => refreshClipboard(); $('filesNav').onclick = () => { view('files'); if (state.filesStale) refreshTree(true); }; $('settingsNav').onclick = () => view('settings'); $('setup').onclick = () => view('settings'); $('refresh').onclick = () => refreshTree();
 window.repoDrive.onProgress((value) => { $('progress').classList.remove('hidden'); $('progressLabel').textContent = '正在下载'; $('progressPath').textContent = value.current || ''; });
 $('form').onsubmit = async (event) => { event.preventDefault(); $('status').textContent = '正在测试…'; try { const result = await window.repoDrive.saveSettings({ repository: $('repository').value, branch: $('branch').value, rootPath: $('rootPath').value, proxy: $('proxy').value, token: $('token').value, clearToken: $('clearToken').checked }); state.settings = result.settings; state.expanded.clear(); connected(true, result.repo.fullName); $('status').textContent = '连接成功'; view('files'); await refreshTree(); } catch (error) { $('status').textContent = '连接失败'; toast(message(error), true); } };
 
